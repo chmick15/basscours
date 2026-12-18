@@ -1,0 +1,6 @@
+{
+  "name": "BassCours Studio",
+  "description": "Studio interactif de pratique de la basse avec partitions, tablatures, suivi karaoké en temps réel, mixeur multi-pistes et explorateur GitHub.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

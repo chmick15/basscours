@@ -1,0 +1,74 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg-canvas: #0d0b12;
+    --bg-surface: #161320;
+    --bg-elevated: #1e1a2b;
+    --border-subtle: #2b253d;
+    --accent-rebecca: #663399;
+    --accent-rebecca-hover: #7b42b5;
+    --accent-rebecca-soft: #c9a7eb;
+  }
+
+  html,
+  body {
+    font-family: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    background-color: #0d0b12;
+    color: #ede9f5;
+    margin: 0;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: "Outfit", "Plus Jakarta Sans", sans-serif;
+  }
+}
+
+/* alphaTab live karaoke cursor & selection in Rebecca Purple (#663399) */
+.at-wrap {
+  color: #181424;
+}
+
+.at-surface {
+  width: 100%;
+}
+
+.at-cursor-bar {
+  background: rgba(102, 51, 153, 0.08);
+  border-radius: 4px;
+}
+
+.at-cursor-beat {
+  background: #663399;
+  width: 3px !important;
+  border-radius: 2px;
+  box-shadow: 0 0 10px rgba(102, 51, 153, 0.55);
+}
+
+/* Songsterr-style rectangular indicator framing the currently played beat/note */
+.at-note-box {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  border: 2px solid #663399;
+  background: rgba(102, 51, 153, 0.2);
+  border-radius: 5px;
+  box-shadow: 0 0 0 1px rgba(201, 167, 235, 0.45), 0 4px 12px rgba(102, 51, 153, 0.22);
+  transition: transform 55ms linear, width 55ms linear, height 55ms linear;
+  will-change: transform, width, height;
+}
+
+.at-highlight * {
+  fill: #663399 !important;
+  stroke: #663399 !important;
+}
+
+.at-selection div {
+  background: rgba(102, 51, 153, 0.18);
+  border-top: 2px solid #663399;
+  border-bottom: 2px solid #663399;
+}
