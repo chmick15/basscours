@@ -492,7 +492,7 @@ export default function App() {
     [loadScoreFromBytes]
   );
 
-  // Boot alphaTab with single studio SoundFont3 (BassCours_Studio.sf3) + IndexedDB library
+  // Boot alphaTab with SoundFont3 (sonivox.sf3) + IndexedDB library
   useEffect(() => {
     if (!scoreHostRef.current || !alphaTabHostRef.current) return;
 
@@ -506,7 +506,7 @@ export default function App() {
     settings.core.useWorkers = true;
     settings.notation.elements.set(alphaTab.NotationElement.TrackNames, true);
     settings.player.enablePlayer = true;
-    settings.player.soundFont = `${import.meta.env.BASE_URL}soundfont/BassCours_Studio.sf3`;
+    settings.player.soundFont = `${import.meta.env.BASE_URL}soundfont/sonivox.sf3`;
     settings.player.scrollElement = scoreHostRef.current;
     settings.player.enableCursor = true;
     settings.player.enableAnimatedBeatCursor = true;
@@ -743,7 +743,7 @@ export default function App() {
       const msg = event instanceof Error ? event.message : String(event);
       if (!fallbackAttempted && /soundfont/i.test(msg)) {
         fallbackAttempted = true;
-        api.loadSoundFont(`${import.meta.env.BASE_URL}soundfont/sonivox.sf3`, false);
+        api.loadSoundFont(`${import.meta.env.BASE_URL}soundfont/sonivox.sf2`, false);
         return;
       }
       setError(msg);
