@@ -115,10 +115,19 @@ export function BassTunerStrip({
         const buffer = new Float32Array(analyser.fftSize);
         setIsListening(true);
 
+        const MIN_ANALYSIS_INTERVAL_MS = 55;
+        let lastAnalysisAt = 0;
+
         const tick = (now: number) => {
           const currentAnalyser = analyserRef.current;
           const currentCtx = ctxRef.current;
           if (!currentAnalyser || !currentCtx) return;
+
+          if (now - lastAnalysisAt < MIN_ANALYSIS_INTERVAL_MS) {
+            rafRef.current = requestAnimationFrame(tick);
+            return;
+          }
+          lastAnalysisAt = now;
 
           currentAnalyser.getFloatTimeDomainData(buffer);
           const raw = detectBassPitchYin(buffer, currentCtx.sampleRate, 0.008);
@@ -133,16 +142,14 @@ export function BassTunerStrip({
             const midi = Math.round(midiFloat);
             const cents = Math.round((midiFloat - midi) * 100);
 
-            if (now - lastUiCommitRef.current >= 55) {
-              lastUiCommitRef.current = now;
-              setPitch({
-                ...raw,
-                frequencyHz: smoothedHz,
-                midi,
-                cents,
-                note: midiToNoteInfo(midi),
-              });
-            }
+            lastUiCommitRef.current = now;
+            setPitch({
+              ...raw,
+              frequencyHz: smoothedHz,
+              midi,
+              cents,
+              note: midiToNoteInfo(midi),
+            });
           } else if (now - lastUiCommitRef.current >= 220) {
             lastUiCommitRef.current = now;
             freqHistoryRef.current = [];
@@ -213,20 +220,29 @@ export function BassTunerStrip({
       };
     }
 
+    const confidencePct = Math.round(pitch.confidence * 100);
+    if (pitch.confidence < 0.72) {
+      return {
+        status: 'listening',
+        headline: `Signal incertain (${confidencePct}%)`,
+        detail: `Attendue : ${expectedInfo.fullIntl} (${expectedInfo.fullLatin}) · Jouez la note plus franchement`,
+      };
+    }
+
     const samePitchClass = (pitch.midi % 12 + 12) % 12 === (expectedInfo.midi % 12 + 12) % 12;
     const exactMidi = pitch.midi === expectedInfo.midi;
     if (samePitchClass) {
       return {
         status: 'match',
         headline: exactMidi ? `Note juste : ${expectedInfo.fullIntl}` : `Note juste (octave) : ${pitch.note.fullIntl}`,
-        detail: `${expectedInfo.fullLatin} validée · ${pitch.frequencyHz.toFixed(1)} Hz`,
+        detail: `${expectedInfo.fullLatin} validée · ${pitch.frequencyHz.toFixed(1)} Hz · ${confidencePct}%`,
       };
     }
 
     return {
       status: 'mismatch',
       headline: `Joué : ${pitch.note.fullIntl} (${pitch.note.fullLatin})`,
-      detail: `Attendue : ${expectedInfo.fullIntl} (${expectedInfo.fullLatin})`,
+      detail: `Attendue : ${expectedInfo.fullIntl} (${expectedInfo.fullLatin}) · ${confidencePct}%`,
     };
   }, [isListening, expectedInfo, pitch]);
 
@@ -365,7 +381,9 @@ export function BassTunerStrip({
                 {tuningStateLabel}
               </span>
               <span className="font-mono text-[#a39bb8] tabular-nums">
-                {pitch ? `${pitch.frequencyHz.toFixed(1)} Hz` : '30 – 450 Hz'}
+                {pitch
+                  ? `${pitch.frequencyHz.toFixed(1)} Hz · ${Math.round(pitch.confidence * 100)}%`
+                  : '30 – 450 Hz'}
               </span>
             </div>
 

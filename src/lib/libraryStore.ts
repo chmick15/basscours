@@ -35,6 +35,16 @@ export interface LibrarySong {
   songsterrJsonPayload?: string;
   createdAt: number;
   lastPlayedAt?: number;
+  /** Timestamp set when moved to Trash; undefined/null means active */
+  deletedAt?: number;
+}
+
+export interface LibraryBackupPayload {
+  format: 'basscours.library-backup';
+  version: 2;
+  exportedAt: string;
+  folders: LibraryFolder[];
+  songs: LibrarySong[];
 }
 
 export const STYLE_PRESETS = [
@@ -49,7 +59,7 @@ export const STYLE_PRESETS = [
 ];
 
 const DB_NAME = 'basscours_pollitos_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_SONGS = 'songs';
 const STORE_FOLDERS = 'folders';
 const LS_META_KEY = 'basscours_library_seeded_v1';
@@ -100,6 +110,8 @@ export function findDuplicateSong(
   const candHash = candidate.payload ? computeContentHash(candidate.payload) : undefined;
 
   return songs.find((existing) => {
+    if (existing.deletedAt) return false;
+
     if (
       candidate.songsterrSongId !== undefined &&
       existing.songsterrSongId !== undefined &&
@@ -108,7 +120,8 @@ export function findDuplicateSong(
       return true;
     }
 
-    if (candHash && (existing.contentHash ?? computeContentHash(existing.payload)) === candHash) {
+    const exHash = existing.contentHash ?? computeContentHash(existing.payload);
+    if (candHash && exHash === candHash) {
       return true;
     }
 
@@ -117,18 +130,23 @@ export function findDuplicateSong(
     const exArtist = normalizeSongKeyPart(existing.artist);
     if (exTitle !== normTitle) return false;
 
-    // Same title and either same artist or one side has generic unknown artist
+    // Exact same title + same non-generic artist = duplicate
     const generic = new Set(['', 'artiste inconnu', 'artiste songsterr', 'unknown']);
-    if (exArtist === normArtist) return true;
-    if (generic.has(exArtist) || generic.has(normArtist)) return true;
+    if (!generic.has(normArtist) && exArtist === normArtist) return true;
 
+    // Avoid false positives when content hashes differ and one side has an unknown artist
     return false;
   });
 }
 
+let cachedDbPromise: Promise<IDBDatabase> | null = null;
+
 function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (cachedDbPromise) return cachedDbPromise;
+
+  cachedDbPromise = new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
+      cachedDbPromise = null;
       reject(new Error('IndexedDB indisponible dans ce navigateur.'));
       return;
     }
@@ -142,9 +160,24 @@ function openDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_FOLDERS, { keyPath: 'id' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error("Erreur d'ouverture IndexedDB."));
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        cachedDbPromise = null;
+      };
+      db.onclose = () => {
+        cachedDbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      cachedDbPromise = null;
+      reject(req.error ?? new Error("Erreur d'ouverture IndexedDB."));
+    };
   });
+
+  return cachedDbPromise;
 }
 
 function txGetAll<T>(db: IDBDatabase, storeName: string): Promise<T[]> {
@@ -166,10 +199,36 @@ function txPut<T>(db: IDBDatabase, storeName: string, item: T): Promise<void> {
   });
 }
 
+function txPutBatch<T>(db: IDBDatabase, storeName: string, items: T[]): Promise<void> {
+  if (items.length === 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readwrite');
+    const store = tx.objectStore(storeName);
+    for (const item of items) {
+      store.put(item);
+    }
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 function txDelete(db: IDBDatabase, storeName: string, key: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, 'readwrite');
     tx.objectStore(storeName).delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+function txDeleteBatch(db: IDBDatabase, storeName: string, keys: string[]): Promise<void> {
+  if (keys.length === 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readwrite');
+    const store = tx.objectStore(storeName);
+    for (const k of keys) {
+      store.delete(k);
+    }
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
@@ -279,7 +338,6 @@ export async function initializeAndLoadLibrary(baseUrl: string): Promise<{
     }
   }
 
-  db.close();
   folders.sort((a, b) => a.createdAt - b.createdAt);
   songs.sort((a, b) => b.createdAt - a.createdAt);
   return { folders, songs };
@@ -288,13 +346,11 @@ export async function initializeAndLoadLibrary(baseUrl: string): Promise<{
 export async function saveLibraryFolder(folder: LibraryFolder): Promise<void> {
   const db = await openDb();
   await txPut(db, STORE_FOLDERS, folder);
-  db.close();
 }
 
 export async function deleteLibraryFolder(folderId: string): Promise<void> {
   const db = await openDb();
   await txDelete(db, STORE_FOLDERS, folderId);
-  db.close();
 }
 
 export async function saveLibrarySong(song: LibrarySong): Promise<void> {
@@ -304,11 +360,72 @@ export async function saveLibrarySong(song: LibrarySong): Promise<void> {
     contentHash: song.contentHash ?? computeContentHash(song.payload),
   };
   await txPut(db, STORE_SONGS, withHash);
-  db.close();
 }
 
 export async function deleteLibrarySong(songId: string): Promise<void> {
   const db = await openDb();
   await txDelete(db, STORE_SONGS, songId);
-  db.close();
+}
+
+export async function deleteLibrarySongsBatch(songIds: string[]): Promise<void> {
+  const db = await openDb();
+  await txDeleteBatch(db, STORE_SONGS, songIds);
+}
+
+export async function saveLibraryBatch(
+  folders: LibraryFolder[],
+  songs: LibrarySong[]
+): Promise<void> {
+  const db = await openDb();
+  await txPutBatch(db, STORE_FOLDERS, folders);
+  const hashed = songs.map((s) => ({
+    ...s,
+    contentHash: s.contentHash ?? computeContentHash(s.payload),
+  }));
+  await txPutBatch(db, STORE_SONGS, hashed);
+}
+
+export function buildLibraryBackupJson(
+  folders: LibraryFolder[],
+  songs: LibrarySong[]
+): string {
+  const backup: LibraryBackupPayload = {
+    format: 'basscours.library-backup',
+    version: 2,
+    exportedAt: new Date().toISOString(),
+    folders,
+    songs,
+  };
+  return JSON.stringify(backup, null, 2);
+}
+
+export function parseLibraryBackupJson(rawText: string): LibraryBackupPayload {
+  const parsed = JSON.parse(rawText) as Partial<LibraryBackupPayload>;
+  if (
+    parsed?.format !== 'basscours.library-backup' ||
+    !Array.isArray(parsed.folders) ||
+    !Array.isArray(parsed.songs)
+  ) {
+    throw new Error('Fichier de sauvegarde invalide (format basscours.library-backup attendu).');
+  }
+
+  const validFolders = parsed.folders.filter(
+    (f): f is LibraryFolder =>
+      Boolean(f) && typeof f.id === 'string' && typeof f.name === 'string'
+  );
+  const validSongs = parsed.songs.filter(
+    (s): s is LibrarySong =>
+      Boolean(s) &&
+      typeof s.id === 'string' &&
+      typeof s.title === 'string' &&
+      typeof s.payload === 'string'
+  );
+
+  return {
+    format: 'basscours.library-backup',
+    version: 2,
+    exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : new Date().toISOString(),
+    folders: validFolders,
+    songs: validSongs,
+  };
 }

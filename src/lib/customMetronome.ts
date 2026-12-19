@@ -110,15 +110,19 @@ function getNoiseBuffer(ctx: AudioContext): AudioBuffer {
 
 export type ClickKind = 'downbeat' | 'beat' | 'subdivision';
 
-export function playMetronomeClick(
-  cfg: MetronomeConfig,
-  kind: ClickKind = 'beat',
-  atTimeOffsetSec = 0
-): void {
-  const ctx = getMetronomeAudioCtx();
-  if (!ctx || cfg.volume <= 0.01) return;
+interface ScheduledClickNodes {
+  out: GainNode;
+  sources: AudioScheduledSourceNode[];
+}
 
-  const t = ctx.currentTime + Math.max(0, atTimeOffsetSec);
+function scheduleClickAtTime(
+  ctx: AudioContext,
+  cfg: MetronomeConfig,
+  kind: ClickKind,
+  t: number
+): ScheduledClickNodes | null {
+  if (cfg.volume <= 0.01) return null;
+
   const useAccent = kind === 'downbeat' && cfg.accentDownbeat;
   const level =
     cfg.volume *
@@ -127,6 +131,7 @@ export function playMetronomeClick(
   const out = ctx.createGain();
   out.gain.setValueAtTime(0.0001, t);
   out.connect(ctx.destination);
+  const sources: AudioScheduledSourceNode[] = [];
 
   switch (cfg.sound) {
     case 'digital': {
@@ -139,6 +144,7 @@ export function playMetronomeClick(
       osc.connect(out);
       osc.start(t);
       osc.stop(t + 0.04);
+      sources.push(osc);
       break;
     }
 
@@ -170,6 +176,7 @@ export function playMetronomeClick(
       osc.stop(t + 0.05);
       noise.start(t);
       noise.stop(t + 0.04);
+      sources.push(osc, noise);
       break;
     }
 
@@ -187,6 +194,7 @@ export function playMetronomeClick(
       hp.connect(out);
       noise.start(t);
       noise.stop(t + 0.075);
+      sources.push(noise);
       break;
     }
 
@@ -214,6 +222,7 @@ export function playMetronomeClick(
       o2.start(t);
       o1.stop(t + 0.1);
       o2.stop(t + 0.1);
+      sources.push(o1, o2);
       break;
     }
 
@@ -237,7 +246,152 @@ export function playMetronomeClick(
       bp.connect(out);
       osc.start(t);
       osc.stop(t + 0.06);
+      sources.push(osc);
       break;
     }
   }
+
+  return { out, sources };
+}
+
+export function preloadMetronomeAudio(): void {
+  getMetronomeAudioCtx();
+}
+
+export function playMetronomeClick(
+  cfg: MetronomeConfig,
+  kind: ClickKind = 'beat',
+  atTimeOffsetSec = 0
+): void {
+  const ctx = getMetronomeAudioCtx();
+  if (!ctx) return;
+  const t = ctx.currentTime + Math.max(0, atTimeOffsetSec);
+  scheduleClickAtTime(ctx, cfg, kind, t);
+}
+
+export interface CountInScheduleOptions {
+  beatsPerBar: number;
+  bpm: number;
+  onVisualBeat: (beatIdx: number) => void;
+  onComplete: () => void;
+}
+
+export interface CountInHandle {
+  cancel: () => void;
+}
+
+/**
+ * Schedules every count-in click directly on the Web Audio hardware clock so beats
+ * do not drift under JS event-loop load. A lightweight rAF loop only updates the
+ * visual beat cursor and fires onComplete on the exact downbeat.
+ */
+export function scheduleCountIn(
+  cfg: MetronomeConfig,
+  options: CountInScheduleOptions
+): CountInHandle {
+  const beatsPerBar = Math.max(1, options.beatsPerBar);
+  const totalBeats = beatsPerBar * cfg.countInBars;
+  const beatSec = 60 / Math.max(30, options.bpm);
+  const ctx = getMetronomeAudioCtx();
+
+  let cancelled = false;
+  let rafId: number | null = null;
+  let fallbackTimerId: number | null = null;
+  const scheduledNodes: ScheduledClickNodes[] = [];
+
+  if (!ctx) {
+    // Fallback timer path only if Web Audio is unavailable in the environment.
+    const startMs = performance.now();
+    let lastShownBeat = -1;
+    const poll = () => {
+      if (cancelled) return;
+      const elapsedSec = (performance.now() - startMs) / 1000;
+      if (elapsedSec >= totalBeats * beatSec) {
+        options.onComplete();
+        return;
+      }
+      const beatNum = Math.floor(elapsedSec / beatSec);
+      if (beatNum !== lastShownBeat) {
+        lastShownBeat = beatNum;
+        options.onVisualBeat(beatNum % beatsPerBar);
+      }
+      fallbackTimerId = window.setTimeout(poll, 20);
+    };
+    poll();
+    return {
+      cancel: () => {
+        cancelled = true;
+        if (fallbackTimerId !== null) {
+          window.clearTimeout(fallbackTimerId);
+          fallbackTimerId = null;
+        }
+      },
+    };
+  }
+
+  // Small lead time avoids clipping the very first sample while staying imperceptible.
+  const leadSec = 0.03;
+  const startTime = ctx.currentTime + leadSec;
+  const endTime = startTime + totalBeats * beatSec;
+
+  for (let i = 0; i < totalBeats; i++) {
+    const kind: ClickKind = i % beatsPerBar === 0 ? 'downbeat' : 'beat';
+    const nodes = scheduleClickAtTime(ctx, cfg, kind, startTime + i * beatSec);
+    if (nodes) scheduledNodes.push(nodes);
+  }
+
+  let lastShownBeat = -1;
+  const syncVisual = () => {
+    if (cancelled) return;
+    const now = ctx.currentTime;
+    if (now >= endTime) {
+      cancelled = true;
+      options.onComplete();
+      return;
+    }
+    if (now >= startTime) {
+      const beatNum = Math.min(totalBeats - 1, Math.floor((now - startTime) / beatSec));
+      if (beatNum !== lastShownBeat) {
+        lastShownBeat = beatNum;
+        options.onVisualBeat(beatNum % beatsPerBar);
+      }
+    }
+    rafId = window.requestAnimationFrame(syncVisual);
+  };
+  rafId = window.requestAnimationFrame(syncVisual);
+
+  return {
+    cancel: () => {
+      if (cancelled) return;
+      cancelled = true;
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      if (fallbackTimerId !== null) {
+        window.clearTimeout(fallbackTimerId);
+        fallbackTimerId = null;
+      }
+      for (const entry of scheduledNodes) {
+        for (const src of entry.sources) {
+          try {
+            src.stop();
+          } catch {
+            // Already stopped
+          }
+          try {
+            src.disconnect();
+          } catch {
+            // Already disconnected
+          }
+        }
+        try {
+          entry.out.disconnect();
+        } catch {
+          // Already disconnected
+        }
+      }
+      scheduledNodes.length = 0;
+    },
+  };
 }

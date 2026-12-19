@@ -52,45 +52,74 @@ export const BASS_TUNING_PRESETS: Record<
   },
 };
 
+let decimatedScratch = new Float32Array(0);
+let yinScratch = new Float32Array(0);
+
 /**
  * YIN fundamental frequency detector tuned specifically for electric/acoustic bass
  * (28 Hz B0 up to 460 Hz high bass frets), preventing octave-up harmonic lock.
+ *
+ * Uses box-filter decimation toward ~22-24 kHz so 48 kHz / 96 kHz audio interfaces
+ * run 4x-16x faster without losing bass fundamental precision (< 1 cent via parabolic fit).
  */
 export function detectBassPitchYin(
   samples: Float32Array,
   sampleRate: number,
   rmsThreshold = 0.008
 ): PitchDetectionResult | null {
-  const n = samples.length;
-  const halfLen = n >> 1;
-  if (halfLen < 64 || !sampleRate) return null;
+  const rawLen = samples.length;
+  if (rawLen < 128 || !sampleRate) return null;
 
-  let energy = 0;
   let mean = 0;
-  for (let i = 0; i < n; i++) {
+  for (let i = 0; i < rawLen; i++) {
     mean += samples[i];
   }
-  mean /= n;
+  mean /= rawLen;
 
-  for (let i = 0; i < n; i++) {
+  let energy = 0;
+  for (let i = 0; i < rawLen; i++) {
     const centered = samples[i] - mean;
     energy += centered * centered;
   }
-  const rms = Math.sqrt(energy / n);
+  const rms = Math.sqrt(energy / rawLen);
   if (rms < rmsThreshold) return null;
 
-  const minTau = Math.max(8, Math.floor(sampleRate / 480));
-  const maxTau = Math.min(halfLen - 2, Math.ceil(sampleRate / 27));
+  // Target ~20-26 kHz effective rate (Nyquist 10-13 kHz, far above bass 27-480 Hz).
+  const factor = Math.max(1, Math.min(4, Math.floor(sampleRate / 22000)));
+  const n = Math.floor(rawLen / factor);
+  const halfLen = n >> 1;
+  if (halfLen < 64) return null;
+
+  if (decimatedScratch.length < n) {
+    decimatedScratch = new Float32Array(n);
+  }
+  const signal = decimatedScratch;
+  const invFactor = 1 / factor;
+  for (let i = 0; i < n; i++) {
+    let sum = 0;
+    const base = i * factor;
+    for (let k = 0; k < factor; k++) {
+      sum += samples[base + k] - mean;
+    }
+    signal[i] = sum * invFactor;
+  }
+
+  const effectiveRate = sampleRate / factor;
+  const minTau = Math.max(8, Math.floor(effectiveRate / 480));
+  const maxTau = Math.min(halfLen - 2, Math.ceil(effectiveRate / 27));
   if (maxTau <= minTau + 4) return null;
 
-  const yin = new Float32Array(maxTau + 1);
+  if (yinScratch.length < maxTau + 1) {
+    yinScratch = new Float32Array(maxTau + 1);
+  }
+  const yin = yinScratch;
   yin[0] = 1;
 
   let runningSum = 0;
   for (let tau = 1; tau <= maxTau; tau++) {
     let diff = 0;
     for (let i = 0; i < halfLen; i++) {
-      const delta = samples[i] - samples[i + tau];
+      const delta = signal[i] - signal[i + tau];
       diff += delta * delta;
     }
     runningSum += diff;
@@ -126,7 +155,7 @@ export function detectBassPitchYin(
     }
   }
 
-  const frequencyHz = sampleRate / betterTau;
+  const frequencyHz = effectiveRate / betterTau;
   if (!Number.isFinite(frequencyHz) || frequencyHz < 26 || frequencyHz > 500) {
     return null;
   }

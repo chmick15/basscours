@@ -271,6 +271,7 @@ export function installAudioMasteringHook(): void {
     const isDirectToDestination =
       !isTaggedInternal &&
       ctx &&
+      ctx.state !== 'closed' &&
       destination === ctx.destination &&
       isSynthOutputNode(this);
 

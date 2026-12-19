@@ -231,6 +231,16 @@ function velocityToDynamicsTag(velocity?: string): string {
   return '';
 }
 
+function resolveSlideKind(slide?: string | boolean): 'shift' | 'legato' | null {
+  if (!slide) return null;
+  if (typeof slide === 'string') {
+    const s = slide.toLowerCase();
+    if (s.includes('legato')) return 'legato';
+    return 'shift';
+  }
+  return 'shift';
+}
+
 function renderNote(
   n: SongsterrNote,
   beat: SongsterrBeat,
@@ -239,7 +249,11 @@ function renderNote(
   drum: boolean,
   isStringed: boolean,
   chord: boolean,
-  tieStart: boolean
+  voiceNumber: number,
+  tieStart: boolean,
+  slideStopNumber: number | null,
+  slideStartNumber: number | null,
+  nextFretOnString?: number
 ): string {
   const ticks = ticksOf(beat.duration);
   let content = '<rest/>';
@@ -270,6 +284,10 @@ function renderNote(
     tieElements.push('<tie type="start"/>');
     tiedNotations.push('<tied type="start"/>');
   }
+  const hasLetRing = !n.rest && !drum && Boolean(n.letRing || beat.letRing);
+  if (hasLetRing) {
+    tiedNotations.push('<tied type="let-ring"/>');
+  }
 
   const notehead = n.dead
     ? '<notehead>x</notehead>'
@@ -281,27 +299,54 @@ function renderNote(
   const articulations = `${n.staccato ? '<staccato/>' : ''}${n.accentuated ? '<accent/>' : ''}`;
 
   let technical = '';
-  if (!n.rest && !drum && isStringed && stringCount > 0 && Number.isFinite(n.string) && Number.isFinite(n.fret)) {
-    const xmlString = Math.max(1, Math.min(stringCount, Math.round(n.string!) + 1));
-    const xmlFret = Math.max(0, Math.round(n.fret!));
-    technical = `<string>${xmlString}</string><fret>${xmlFret}</fret>`;
+  if (!n.rest && !drum && isStringed) {
+    if (stringCount > 0 && Number.isFinite(n.string) && Number.isFinite(n.fret)) {
+      const xmlString = Math.max(1, Math.min(stringCount, Math.round(n.string!) + 1));
+      const xmlFret = Math.max(0, Math.round(n.fret!));
+      technical += `<string>${xmlString}</string><fret>${xmlFret}</fret>`;
+    }
+    if (n.hp) {
+      const isPullOff =
+        nextFretOnString !== undefined && Number.isFinite(n.fret) && nextFretOnString < n.fret!;
+      technical += isPullOff
+        ? '<pull-off type="start" number="1">P</pull-off>'
+        : '<hammer-on type="start" number="1">H</hammer-on>';
+    }
+    if (n.vibrato) {
+      // alphaTab's MusicXML importer maps <smear/> to note.vibrato (slight vibrato playback + wave)
+      technical += '<smear/>';
+    }
+  }
+
+  const slideElements: string[] = [];
+  if (!n.rest && !drum) {
+    if (slideStopNumber !== null) {
+      slideElements.push(`<slide type="stop" number="${slideStopNumber}"/>`);
+    }
+    if (slideStartNumber !== null) {
+      slideElements.push(`<slide type="start" line-type="solid" number="${slideStartNumber}"/>`);
+    }
   }
 
   const notationsInner = [
     ...tiedNotations,
+    ...slideElements,
     articulations ? `<articulations>${articulations}</articulations>` : '',
     technical ? `<technical>${technical}</technical>` : '',
   ]
     .filter(Boolean)
     .join('');
 
+  const hasPalmMute = !n.rest && !drum && Boolean(n.palmMute || beat.palmMute);
+  const playTag = hasPalmMute ? '<play><mute>palm</mute></play>' : '';
+
   const timeMod = tuplet
     ? `<time-modification><actual-notes>${tuplet.actual}</actual-notes><normal-notes>${tuplet.normal}</normal-notes></time-modification>`
     : '';
 
-  return `<note>${chord ? '<chord/>' : ''}${content}<duration>${ticks}</duration>${tieElements.join('')}<voice>1</voice><type>${type}</type>${'<dot/>'.repeat(
+  return `<note>${chord ? '<chord/>' : ''}${content}<duration>${ticks}</duration>${tieElements.join('')}<voice>${voiceNumber}</voice><type>${type}</type>${'<dot/>'.repeat(
     dots
-  )}${timeMod}${notehead}${notationsInner ? `<notations>${notationsInner}</notations>` : ''}</note>`;
+  )}${timeMod}${notehead}${notationsInner ? `<notations>${notationsInner}</notations>` : ''}${playTag}</note>`;
 }
 
 export function songsterrJsonToMusicXml(raw: unknown): string {
@@ -379,25 +424,73 @@ export function songsterrJsonToMusicXml(raw: unknown): string {
     }
     partList += `</score-part>`;
 
-    // Pre-flatten beats to detect tie-start notes (Songsterr puts tie:true on destination note)
-    const flatBeatsByMeasure: Array<Array<{ beat: SongsterrBeat; tieNextKeys: Set<string> }>> = [];
-    const allMeasureVoices = (track.measures ?? []).map((m) => m.voices?.[0]?.beats ?? []);
-    for (let mi = 0; mi < measureCount; mi++) {
-      const beats = allMeasureVoices[mi] ?? [];
-      flatBeatsByMeasure.push(beats.map((b) => ({ beat: b, tieNextKeys: new Set<string>() })));
+    // Pre-scan ALL voices per track to pair ties, slides, and hammer-on / pull-off directions
+    interface BeatMeta {
+      beat: SongsterrBeat;
+      tieNextKeys: Set<string>;
+      slideStopByString: Map<number, number>;
+      slideStartByString: Map<number, number>;
+      nextFretByString: Map<number, number>;
     }
-    // Walk voice 0 sequentially across measures to mark previous note as tieStart
-    let prevNotesRef: { beat: SongsterrBeat; tieNextKeys: Set<string> } | null = null;
+    const maxVoices = Math.max(1, ...(track.measures ?? []).map((m) => m.voices?.length ?? 0));
+    const voiceMetaByMeasure: BeatMeta[][][] = [];
     for (let mi = 0; mi < measureCount; mi++) {
-      for (const item of flatBeatsByMeasure[mi]) {
-        if (!item.beat.rest) {
-          for (const note of item.beat.notes ?? []) {
-            if (note.tie && prevNotesRef) {
-              const key = `${note.string ?? 0}:${note.fret ?? 0}`;
-              prevNotesRef.tieNextKeys.add(key);
+      const m = track.measures?.[mi];
+      const perVoice: BeatMeta[][] = [];
+      for (let vi = 0; vi < maxVoices; vi++) {
+        const beats = m?.voices?.[vi]?.beats ?? [];
+        perVoice.push(
+          beats.map((b) => ({
+            beat: b,
+            tieNextKeys: new Set<string>(),
+            slideStopByString: new Map<number, number>(),
+            slideStartByString: new Map<number, number>(),
+            nextFretByString: new Map<number, number>(),
+          }))
+        );
+      }
+      voiceMetaByMeasure.push(perVoice);
+    }
+
+    for (let vi = 0; vi < maxVoices; vi++) {
+      let prevItem: BeatMeta | null = null;
+      // Map stringIdx -> MusicXML slide number currently open (from a previous beat only)
+      const pendingSlideNumByString = new Map<number, number>();
+      let slideSeq = 0;
+      for (let mi = 0; mi < measureCount; mi++) {
+        for (const item of voiceMetaByMeasure[mi][vi]) {
+          if (!item.beat.rest) {
+            const notes = item.beat.notes ?? [];
+            // First close any pending slides & ties from strictly earlier beats
+            for (const note of notes) {
+              if (note.rest) continue;
+              const strIdx = Math.round(note.string ?? 0);
+              const fretVal = Math.round(note.fret ?? 0);
+              if (note.tie && prevItem) {
+                prevItem.tieNextKeys.add(`${strIdx}:${fretVal}`);
+              }
+              if (prevItem && Number.isFinite(note.fret)) {
+                prevItem.nextFretByString.set(strIdx, fretVal);
+              }
+              const openNum = pendingSlideNumByString.get(strIdx);
+              if (openNum !== undefined) {
+                item.slideStopByString.set(strIdx, openNum);
+                pendingSlideNumByString.delete(strIdx);
+              }
             }
+            // Then open new slides for strictly subsequent beats
+            for (const note of notes) {
+              if (note.rest) continue;
+              const strIdx = Math.round(note.string ?? 0);
+              if (resolveSlideKind(note.slide) && !item.slideStartByString.has(strIdx)) {
+                const slideNum = (slideSeq % 6) + 1;
+                slideSeq++;
+                item.slideStartByString.set(strIdx, slideNum);
+                pendingSlideNumByString.set(strIdx, slideNum);
+              }
+            }
+            prevItem = item;
           }
-          prevNotesRef = item;
         }
       }
     }
@@ -476,12 +569,29 @@ export function songsterrJsonToMusicXml(raw: unknown): string {
           if (vi === 0 && beat.velocity) {
             content += velocityToDynamicsTag(beat.velocity);
           }
-          const tieNextKeys = vi === 0 ? flatBeatsByMeasure[mi]?.[bi]?.tieNextKeys : undefined;
+          const meta = voiceMetaByMeasure[mi]?.[vi]?.[bi];
           const notes = beat.notes?.length ? beat.notes : [{ rest: true }];
           notes.forEach((note, ni) => {
-            const key = `${note.string ?? 0}:${note.fret ?? 0}`;
-            const isTieStart = Boolean(tieNextKeys?.has(key));
-            content += renderNote(note, beat, track, id, drum, isStringed, ni > 0, isTieStart);
+            const strIdx = Math.round(note.string ?? 0);
+            const fretVal = Math.round(note.fret ?? 0);
+            const isTieStart = Boolean(meta?.tieNextKeys.has(`${strIdx}:${fretVal}`));
+            const slideStopNum = meta?.slideStopByString.get(strIdx) ?? null;
+            const slideStartNum = meta?.slideStartByString.get(strIdx) ?? null;
+            const nextFret = meta?.nextFretByString.get(strIdx);
+            content += renderNote(
+              note,
+              beat,
+              track,
+              id,
+              drum,
+              isStringed,
+              ni > 0,
+              vi + 1,
+              isTieStart,
+              slideStopNum,
+              slideStartNum,
+              nextFret
+            );
           });
         });
       });

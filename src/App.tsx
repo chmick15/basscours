@@ -1,23 +1,26 @@
 import * as alphaTab from '@coderline/alphatab';
 import {
+  ChevronDown,
   FileDown,
-  FolderOpen,
   FolderPlus,
-  Library,
   Loader2,
   Mic,
   Music2,
   Pause,
   Play,
   Radio,
+  Repeat,
   SlidersHorizontal,
   Square,
+  Timer,
   Upload,
+  Volume2,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BassTunerStrip, LiveNoteMatchStatus } from './components/BassTunerStrip';
-import { GitHubRepoModal } from './components/GitHubRepoModal';
-import { LibraryBrowserView } from './components/LibraryBrowserView';
+import { galluMascot, GalluTourModal } from './components/GalluGuide';
+import { HomeView } from './components/HomeView';
+import { BatchImportReport, LibraryBrowserView } from './components/LibraryBrowserView';
 import {
   ActiveBeatSnapshot,
   PracticeKaraokeHud,
@@ -27,17 +30,37 @@ import { SaveToLibraryModal } from './components/SaveToLibraryModal';
 import { SongsterrHarModal } from './components/SongsterrHarModal';
 import { TrackMixerPanel } from './components/TrackMixerPanel';
 import {
+  ActiveCourseExerciseContext,
+  COURSE_HAR_PACK_PATH,
+  COURSE_HAR_SONGS,
+} from './features/pedagogy/courseModel';
+import {
+  addMeasuredPracticeTime,
+  CourseProgressState,
+  loadCourseProgress,
+  saveCourseProgress,
+} from './features/pedagogy/courseProgressStore';
+import { ParcoursView } from './features/pedagogy/ParcoursView';
+import {
   installAudioMasteringHook,
   MasteringPreset,
   setMasteringPreset,
 } from './lib/audioMastering';
 import {
-  ClickKind,
+  CountInHandle,
   loadMetronomeConfig,
   MetronomeConfig,
   playMetronomeClick,
+  preloadMetronomeAudio,
   saveMetronomeConfig,
+  scheduleCountIn,
 } from './lib/customMetronome';
+import {
+  buildPreviewMidiFile,
+  findMasterBarForTick,
+  isLoopWrapDetected,
+  resolveMetronomeSlot,
+} from './engines/alphatab/playerHelpers';
 import {
   applyAdaptationsToScore,
   buildInitialAdaptations,
@@ -49,10 +72,13 @@ import {
   base64ToUint8,
   deleteLibraryFolder,
   deleteLibrarySong,
+  deleteLibrarySongsBatch,
   findDuplicateSong,
   initializeAndLoadLibrary,
   LibraryFolder,
   LibrarySong,
+  parseLibraryBackupJson,
+  saveLibraryBatch,
   saveLibraryFolder,
   saveLibrarySong,
   SongContentFormat,
@@ -92,45 +118,6 @@ const EMPTY_SNAPSHOT: ActiveBeatSnapshot = {
   tempoBpm: 92,
 };
 
-function findMasterBarForTick(
-  score: alphaTab.model.Score,
-  tick: number
-): {
-  barIndex: number;
-  beatInBar: number;
-  beatsPerBar: number;
-} {
-  const masterBars = score.masterBars;
-  if (!masterBars.length) {
-    return { barIndex: 0, beatInBar: 0, beatsPerBar: 4 };
-  }
-
-  let low = 0;
-  let high = masterBars.length - 1;
-  let foundIdx = 0;
-  while (low <= high) {
-    const mid = (low + high) >> 1;
-    if (masterBars[mid].start <= tick) {
-      foundIdx = mid;
-      low = mid + 1;
-    } else {
-      high = mid - 1;
-    }
-  }
-
-  const mb = masterBars[foundIdx];
-  const beatsPerBar = Math.max(1, mb.timeSignatureNumerator || 4);
-  const ticksPerBeat = (960 * 4) / Math.max(1, mb.timeSignatureDenominator || 4);
-  const offset = Math.max(0, tick - mb.start);
-  const beatInBar = Math.min(beatsPerBar - 1, Math.floor(offset / ticksPerBeat));
-
-  return {
-    barIndex: foundIdx,
-    beatInBar,
-    beatsPerBar,
-  };
-}
-
 export default function App() {
   const scoreHostRef = useRef<HTMLDivElement | null>(null);
   const alphaTabHostRef = useRef<HTMLDivElement | null>(null);
@@ -144,7 +131,19 @@ export default function App() {
   const librarySongsRef = useRef<LibrarySong[]>([]);
   const lastSavedSongIdRef = useRef<string | null>(null);
 
-  const [activeView, setActiveView] = useState<'practice' | 'library'>('practice');
+  const pendingScoreRenderRef = useRef<{
+    score: alphaTab.model.Score;
+    visible: number[];
+  } | null>(null);
+  const needsVisibleRerenderRef = useRef<boolean>(false);
+
+  const [activeView, setActiveView] = useState<
+    'home' | 'parcours' | 'library' | 'practice'
+  >('home');
+  const [tourOpen, setTourOpen] = useState(false);
+  const [openingHarSongId, setOpeningHarSongId] = useState<number | null>(null);
+  const [importingCoursePack, setImportingCoursePack] = useState(false);
+  const courseHarCacheRef = useRef<ReturnType<typeof parseSongsterrHar> | null>(null);
   const [folders, setFolders] = useState<LibraryFolder[]>([]);
   const [librarySongs, setLibrarySongs] = useState<LibrarySong[]>([]);
   const [activeLibrarySongId, setActiveLibrarySongId] = useState<string | null>(null);
@@ -193,9 +192,88 @@ export default function App() {
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
-  const [githubModalOpen, setGithubModalOpen] = useState(false);
   const [harModalOpen, setHarModalOpen] = useState(false);
   const [saveModalOpen, setSaveModalOpen] = useState(false);
+  const [importMenuOpen, setImportMenuOpen] = useState(false);
+  const [batchReport, setBatchReport] = useState<BatchImportReport | null>(null);
+  const importMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const [courseProgress, setCourseProgress] = useState<CourseProgressState>(() =>
+    loadCourseProgress()
+  );
+  const [activeExercise, setActiveExercise] = useState<ActiveCourseExerciseContext | null>(
+    null
+  );
+  const [resumeTriggerNonce, setResumeTriggerNonce] = useState(0);
+
+  // Lifted live stopwatch so time stays visible & running inside the integrated Exercise player
+  const [timerRunning, setTimerRunning] = useState(false);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const timerStartMsRef = useRef<number | null>(null);
+  const timerSessionIdRef = useRef<string>('S01-A1');
+
+  useEffect(() => {
+    saveCourseProgress(courseProgress);
+  }, [courseProgress]);
+
+  useEffect(() => {
+    if (!timerRunning) return;
+    const id = window.setInterval(() => {
+      if (timerStartMsRef.current !== null) {
+        setElapsedSeconds(Math.floor((Date.now() - timerStartMsRef.current) / 1000));
+      }
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [timerRunning]);
+
+  const handleToggleTimer = useCallback((sessionId: string) => {
+    if (timerStartMsRef.current !== null) {
+      const secs = Math.floor((Date.now() - timerStartMsRef.current) / 1000);
+      const targetSid = timerSessionIdRef.current;
+      timerStartMsRef.current = null;
+      setTimerRunning(false);
+      setElapsedSeconds(0);
+      if (secs >= 1) {
+        setCourseProgress((prev) => addMeasuredPracticeTime(prev, targetSid, secs));
+      }
+    } else {
+      timerSessionIdRef.current = sessionId;
+      timerStartMsRef.current = Date.now();
+      setElapsedSeconds(0);
+      setTimerRunning(true);
+    }
+  }, []);
+
+  const handleResetTimer = useCallback(() => {
+    timerStartMsRef.current = null;
+    setTimerRunning(false);
+    setElapsedSeconds(0);
+  }, []);
+
+  useEffect(() => {
+    if (!importMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (importMenuRef.current && !importMenuRef.current.contains(e.target as Node)) {
+        setImportMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setImportMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [importMenuOpen]);
+
+  const handleCourseProgressChange = useCallback(
+    (updater: (prev: CourseProgressState) => CourseProgressState) => {
+      setCourseProgress((prev) => updater(prev));
+    },
+    []
+  );
 
   const baseTempoBpmRef = useRef(baseTempoBpm);
   const targetBpmRef = useRef(targetBpm);
@@ -204,9 +282,27 @@ export default function App() {
   const metronomeOnRef = useRef(metronomeOn);
   const metronomeConfigRef = useRef(metronomeConfig);
   const lastMetronomeSlotRef = useRef<string | null>(null);
-  const countInTimersRef = useRef<number[]>([]);
+  const countInHandleRef = useRef<CountInHandle | null>(null);
   const prevLoopTickRef = useRef<number | null>(null);
   const lastManualSeekAtRef = useRef<number>(0);
+  const lastSnapshotCommitRef = useRef<{
+    barIndex: number;
+    beatInBar: number;
+    beatsPerBar: number;
+    totalBars: number;
+    tempoBpm: number;
+    msBucket: number;
+    endMs: number;
+  }>({
+    barIndex: -1,
+    beatInBar: -1,
+    beatsPerBar: 4,
+    totalBars: 1,
+    tempoBpm: 92,
+    msBucket: -1,
+    endMs: -1,
+  });
+  const midiReloadTimerRef = useRef<number | null>(null);
   const pendingMidiRestoreRef = useRef<{
     wasPlaying: boolean;
     savedTick: number;
@@ -306,6 +402,24 @@ export default function App() {
         currentLoopPass: 0,
       }));
       prevLoopTickRef.current = null;
+      lastMetronomeSlotRef.current = null;
+      countInHandleRef.current?.cancel();
+      countInHandleRef.current = null;
+      setCountingIn(false);
+      if (midiReloadTimerRef.current !== null) {
+        window.clearTimeout(midiReloadTimerRef.current);
+        midiReloadTimerRef.current = null;
+      }
+      pendingMidiRestoreRef.current = null;
+      lastSnapshotCommitRef.current = {
+        barIndex: -1,
+        beatInBar: -1,
+        beatsPerBar: rawScore.masterBars[0]?.timeSignatureNumerator || 4,
+        totalBars: rawScore.masterBars.length,
+        tempoBpm: songTempo,
+        msBucket: -1,
+        endMs: -1,
+      };
 
       setSnapshot({
         beat: firstBeat,
@@ -323,11 +437,75 @@ export default function App() {
       api.playbackSpeed = 1;
       api.playbackRange = null;
       api.isLooping = false;
-      api.renderScore(rawScore, visible);
+
+      // Critical anti-blank-score guard: never call api.renderScore() into a hidden (0px) container!
+      const hostWidth = scoreHostRef.current?.clientWidth ?? 0;
+      if (hostWidth < 120) {
+        pendingScoreRenderRef.current = { score: rawScore, visible };
+        needsVisibleRerenderRef.current = true;
+      } else {
+        pendingScoreRenderRef.current = null;
+        needsVisibleRerenderRef.current = false;
+        api.renderScore(rawScore, visible);
+      }
       return rawScore;
     },
     []
   );
+
+  const handleOpenCourseExercise = useCallback(
+    (ctx: ActiveCourseExerciseContext, initialBpm?: number) => {
+      const api = apiRef.current;
+      if (!api) return;
+      try {
+        const importer = new alphaTab.importer.AlphaTexImporter();
+        importer.initFromString(ctx.alphaTex, api.settings);
+        const parsedScore = importer.readScore();
+        practiceModeRef.current = 'bass';
+        const adapted = loadAdaptedScore(parsedScore, `${ctx.sessionId} — ${ctx.exerciseName}`);
+        if (!adapted) return;
+
+        const chosenBpm = initialBpm ?? ctx.activeBpm;
+        if (typeof chosenBpm === 'number' && Number.isFinite(chosenBpm)) {
+          const clamped = Math.max(30, Math.min(240, Math.round(chosenBpm)));
+          targetBpmRef.current = clamped;
+          setTargetBpm(clamped);
+          api.playbackSpeed = clamped / Math.max(1, baseTempoBpmRef.current);
+        }
+
+        setActiveLibrarySongId(null);
+        setPendingDraft(null);
+        setActiveExercise(ctx);
+        // Stay right inside Parcours! Integrated 2-column exercise player opens in place.
+        setActiveView('parcours');
+        setNotice('');
+        setError('');
+        // Queue a guaranteed visible render once the flex/grid container widens > 0px
+        needsVisibleRerenderRef.current = true;
+        if (!pendingScoreRenderRef.current) {
+          pendingScoreRenderRef.current = {
+            score: adapted,
+            visible: visibleIndexesRef.current,
+          };
+        }
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? `Impossible de charger cet exercice : ${err.message}`
+            : 'Impossible de charger cet exercice.'
+        );
+      }
+    },
+    [loadAdaptedScore]
+  );
+
+  const handleExitCourseExercise = useCallback(() => {
+    cancelActiveCountIn();
+    lastMetronomeSlotRef.current = null;
+    apiRef.current?.stop();
+    setIsPlaying(false);
+    setActiveExercise(null);
+  }, [cancelActiveCountIn]);
 
   const loadScoreFromBytes = useCallback(
     async (
@@ -405,6 +583,7 @@ export default function App() {
 
         const adapted = loadAdaptedScore(parsedScore, sourceHint ?? fileName);
         if (!adapted) return;
+        setActiveExercise(null);
 
         if (options?.librarySongId) {
           setActiveLibrarySongId(options.librarySongId);
@@ -512,7 +691,7 @@ export default function App() {
     settings.player.enableAnimatedBeatCursor = true;
     settings.player.enableElementHighlighting = true;
     settings.player.scrollMode = alphaTab.ScrollMode.Continuous;
-    settings.player.positionUpdateIntervalInMilliseconds = 0;
+    settings.player.positionUpdateIntervalInMilliseconds = 50;
 
     const api = new alphaTab.AlphaTabApi(alphaTabHostRef.current, settings);
     apiRef.current = api;
@@ -662,35 +841,53 @@ export default function App() {
       const score = scoreRef.current;
       if (!score) return;
       const barInfo = findMasterBarForTick(score, args.currentTick);
-      setSnapshot((prev) => ({
-        ...prev,
-        barIndex: barInfo.barIndex,
-        totalBars: score.masterBars.length,
-        beatInBar: barInfo.beatInBar,
-        beatsPerBar: barInfo.beatsPerBar,
-        currentMs: args.currentTime,
-        endMs: args.endTime,
-        tempoBpm: score.tempo || prev.tempoBpm,
-      }));
+      const totalBars = score.masterBars.length;
+      const tempoBpm = score.tempo || baseTempoBpmRef.current;
+      const msBucket = Math.floor(args.currentTime / 250);
+      const last = lastSnapshotCommitRef.current;
+
+      // Throttle React commits so 1,900+ line App & HUD only re-render on meaningful changes
+      if (
+        barInfo.barIndex !== last.barIndex ||
+        barInfo.beatInBar !== last.beatInBar ||
+        barInfo.beatsPerBar !== last.beatsPerBar ||
+        totalBars !== last.totalBars ||
+        tempoBpm !== last.tempoBpm ||
+        msBucket !== last.msBucket ||
+        args.endTime !== last.endMs
+      ) {
+        lastSnapshotCommitRef.current = {
+          barIndex: barInfo.barIndex,
+          beatInBar: barInfo.beatInBar,
+          beatsPerBar: barInfo.beatsPerBar,
+          totalBars,
+          tempoBpm,
+          msBucket,
+          endMs: args.endTime,
+        };
+        setSnapshot((prev) => ({
+          ...prev,
+          barIndex: barInfo.barIndex,
+          totalBars,
+          beatInBar: barInfo.beatInBar,
+          beatsPerBar: barInfo.beatsPerBar,
+          currentMs: args.currentTime,
+          endMs: args.endTime,
+          tempoBpm,
+        }));
+      }
 
       // Customizable Web Audio metronome synced with playback ticks & subdivisions
       if (metronomeOnRef.current && api.playerState === alphaTab.synth.PlayerState.Playing) {
-        const mb = score.masterBars[barInfo.barIndex];
-        if (mb) {
-          const ticksPerBeat = (960 * 4) / Math.max(1, mb.timeSignatureDenominator || 4);
-          const offsetInBar = Math.max(0, args.currentTick - mb.start);
-          const subCount = metronomeConfigRef.current.subdivision;
-          const subIndex = Math.min(
-            subCount - 1,
-            Math.floor((offsetInBar % ticksPerBeat) / (ticksPerBeat / subCount))
-          );
-          const slotKey = `${barInfo.barIndex}:${barInfo.beatInBar}:${subIndex}`;
-          if (slotKey !== lastMetronomeSlotRef.current) {
-            lastMetronomeSlotRef.current = slotKey;
-            const kind: ClickKind =
-              subIndex > 0 ? 'subdivision' : barInfo.beatInBar === 0 ? 'downbeat' : 'beat';
-            playMetronomeClick(metronomeConfigRef.current, kind);
-          }
+        const slot = resolveMetronomeSlot(
+          score,
+          args.currentTick,
+          barInfo,
+          metronomeConfigRef.current.subdivision
+        );
+        if (slot && slot.slotKey !== lastMetronomeSlotRef.current) {
+          lastMetronomeSlotRef.current = slot.slotKey;
+          playMetronomeClick(metronomeConfigRef.current, slot.kind);
         }
       }
 
@@ -698,17 +895,14 @@ export default function App() {
       const st = speedTrainerRef.current;
       const range = api.playbackRange;
       if (st.enabled && api.isLooping && range && api.playerState === alphaTab.synth.PlayerState.Playing) {
-        const span = Math.max(1, range.endTick - range.startTick);
-        const prevTick = prevLoopTickRef.current;
-        const recentlySeeked = performance.now() - lastManualSeekAtRef.current < 400;
-
-        if (
-          !recentlySeeked &&
-          prevTick !== null &&
-          prevTick >= range.startTick + span * 0.65 &&
-          args.currentTick <= range.startTick + span * 0.35 &&
-          args.currentTick < prevTick
-        ) {
+        const wrapped = isLoopWrapDetected({
+          prevTick: prevLoopTickRef.current,
+          currentTick: args.currentTick,
+          rangeStartTick: range.startTick,
+          rangeEndTick: range.endTick,
+          recentlySeeked: performance.now() - lastManualSeekAtRef.current < 400,
+        });
+        if (wrapped) {
           const nextPass = st.currentLoopPass + 1;
           if (nextPass >= st.loopsPerStep) {
             const currentBpm = targetBpmRef.current;
@@ -759,7 +953,8 @@ export default function App() {
         setLibrarySongs(loadedSongs);
 
         const initialSong =
-          loadedSongs.find((s) => s.id === 'builtin-creep-radiohead') ?? loadedSongs[0];
+          loadedSongs.find((s) => !s.deletedAt && s.id === 'builtin-creep-radiohead') ??
+          loadedSongs.find((s) => !s.deletedAt);
         if (initialSong) {
           const bytes =
             initialSong.fileFormat === 'binary-base64'
@@ -778,8 +973,12 @@ export default function App() {
 
     return () => {
       cancelled = true;
-      countInTimersRef.current.forEach((id) => window.clearTimeout(id));
-      countInTimersRef.current = [];
+      countInHandleRef.current?.cancel();
+      countInHandleRef.current = null;
+      if (midiReloadTimerRef.current !== null) {
+        window.clearTimeout(midiReloadTimerRef.current);
+        midiReloadTimerRef.current = null;
+      }
       api.destroy();
       apiRef.current = null;
     };
@@ -792,21 +991,8 @@ export default function App() {
     const focusTrack = scoreRef.current?.tracks[focusTrackIndexRef.current];
     const focusCfg = configsRef.current[focusTrackIndexRef.current];
     const isPercussion = Boolean(focusTrack?.staves[0]?.isPercussion || focusCfg?.role === 'drums');
-    const channel = isPercussion ? 9 : 0;
     const program = focusCfg?.program ?? 33;
-
-    const midiFile = new alphaTab.midi.MidiFile();
-    midiFile.format = alphaTab.midi.MidiFileFormat.SingleTrackMultiChannel;
-    midiFile.division = 960;
-    midiFile.addEvent(new alphaTab.midi.TempoChangeEvent(0, 500000));
-    if (!isPercussion) {
-      midiFile.addEvent(new alphaTab.midi.ProgramChangeEvent(0, 0, channel, program));
-    }
-    midiFile.addEvent(new alphaTab.midi.ControlChangeEvent(0, 0, channel, 7, 127));
-    midiFile.addEvent(new alphaTab.midi.ControlChangeEvent(0, 0, channel, 11, 127));
-    midiFile.addEvent(new alphaTab.midi.NoteOnEvent(0, 0, channel, midi, 115));
-    midiFile.addEvent(new alphaTab.midi.NoteOffEvent(0, 640, channel, midi, 0));
-    api.player.playOneTimeMidiFile(midiFile);
+    api.player.playOneTimeMidiFile(buildPreviewMidiFile(midi, program, isPercussion));
   }
 
   function handleTargetBpmChange(nextBpm: number) {
@@ -892,8 +1078,8 @@ export default function App() {
   }
 
   function cancelActiveCountIn() {
-    countInTimersRef.current.forEach((id) => window.clearTimeout(id));
-    countInTimersRef.current = [];
+    countInHandleRef.current?.cancel();
+    countInHandleRef.current = null;
     setCountingIn(false);
   }
 
@@ -906,6 +1092,7 @@ export default function App() {
       apiRef.current.metronomeVolume = 0;
     }
     if (next) {
+      preloadMetronomeAudio();
       playMetronomeClick(metronomeConfigRef.current, 'downbeat');
     }
   }
@@ -923,7 +1110,9 @@ export default function App() {
   function handleToggleCountIn() {
     const next = !countInOn;
     setCountInOn(next);
-    if (!next) {
+    if (next) {
+      preloadMetronomeAudio();
+    } else {
       cancelActiveCountIn();
     }
     if (apiRef.current) {
@@ -953,26 +1142,21 @@ export default function App() {
     cancelActiveCountIn();
     setCountingIn(true);
     const beatsPerBar = Math.max(1, snapshot.beatsPerBar || 4);
-    const totalBeats = beatsPerBar * metronomeConfigRef.current.countInBars;
-    const beatMs = 60000 / Math.max(30, targetBpmRef.current);
+    const startBarIndex = snapshot.barIndex;
 
-    for (let i = 0; i < totalBeats; i++) {
-      const timerId = window.setTimeout(() => {
-        const beatIdx = i % beatsPerBar;
-        const kind: ClickKind = beatIdx === 0 ? 'downbeat' : 'beat';
-        playMetronomeClick(metronomeConfigRef.current, kind);
+    countInHandleRef.current = scheduleCountIn(metronomeConfigRef.current, {
+      beatsPerBar,
+      bpm: targetBpmRef.current,
+      onVisualBeat: (beatIdx) => {
         setSnapshot((prev) => ({ ...prev, beatInBar: beatIdx }));
-      }, Math.round(i * beatMs));
-      countInTimersRef.current.push(timerId);
-    }
-
-    const startId = window.setTimeout(() => {
-      setCountingIn(false);
-      countInTimersRef.current = [];
-      lastMetronomeSlotRef.current = `${snapshot.barIndex}:0:0`;
-      api.play();
-    }, Math.round(totalBeats * beatMs));
-    countInTimersRef.current.push(startId);
+      },
+      onComplete: () => {
+        countInHandleRef.current = null;
+        setCountingIn(false);
+        lastMetronomeSlotRef.current = `${startBarIndex}:0:0`;
+        api.play();
+      },
+    });
   }
 
   function handleToggleLoop() {
@@ -1207,7 +1391,7 @@ export default function App() {
 
     if (reRenderScore) {
       const needsMidiReload = patch.program !== undefined;
-      if (needsMidiReload) {
+      if (needsMidiReload && !pendingMidiRestoreRef.current) {
         pendingMidiRestoreRef.current = {
           wasPlaying: api.playerState === alphaTab.synth.PlayerState.Playing,
           savedTick: api.tickPosition,
@@ -1218,7 +1402,13 @@ export default function App() {
       applyAdaptationsToScore(score, nextConfigs, api.settings);
       api.renderScore(score, visibleIndexesRef.current);
       if (needsMidiReload) {
-        api.loadMidiForScore();
+        if (midiReloadTimerRef.current !== null) {
+          window.clearTimeout(midiReloadTimerRef.current);
+        }
+        midiReloadTimerRef.current = window.setTimeout(() => {
+          midiReloadTimerRef.current = null;
+          apiRef.current?.loadMidiForScore();
+        }, 80);
       }
     }
   }
@@ -1231,6 +1421,8 @@ export default function App() {
     if (!api) return 0;
 
     let importedCount = 0;
+    const duplicates: string[] = [];
+    const failed: Array<{ fileName: string; reason: string }> = [];
     let firstLoaded: { fileName: string; bytes: Uint8Array; title: string; songId: string } | null = null;
 
     for (const item of items) {
@@ -1246,12 +1438,15 @@ export default function App() {
               songsterrSongId: cand.songId,
               payload: cand.musicXml,
             });
-            if (dup) continue;
+            if (dup) {
+              duplicates.push(`${cand.title} — ${cand.artist}`);
+              continue;
+            }
             const slug = `${cand.title}-${cand.artist}`.toLowerCase().replace(/[^a-z0-9]+/g, '-');
             const saved = await handleSaveSongToLibrary({
               title: cand.title,
               artist: cand.artist,
-              style: 'Rock / Alternatif',
+              style: 'Rock Alternatif',
               folderId: '',
               difficulty: 'Intermédiaire',
               mastery: 'nouveau',
@@ -1317,13 +1512,16 @@ export default function App() {
         const title = parsed.title?.trim() || item.fileName.replace(/\.[^.]+$/, '');
         const artist = parsed.artist?.trim() || 'Artiste inconnu';
         const dup = findDuplicateSong(librarySongsRef.current, { title, artist, payload });
-        if (dup) continue;
+        if (dup) {
+          duplicates.push(`${title} — ${artist}`);
+          continue;
+        }
 
         const bassTr = parsed.tracks.find((t) => initialCfgs[t.index]?.role === 'bass');
         const saved = await handleSaveSongToLibrary({
           title,
           artist,
-          style: 'Rock / Alternatif',
+          style: 'Rock Alternatif',
           folderId: '',
           difficulty: 'Intermédiaire',
           mastery: 'nouveau',
@@ -1348,10 +1546,20 @@ export default function App() {
           };
         }
         importedCount++;
-      } catch {
-        // Skip invalid individual files in batch import
+      } catch (err) {
+        failed.push({
+          fileName: item.fileName,
+          reason: err instanceof Error ? err.message : String(err),
+        });
       }
     }
+
+    setBatchReport({
+      sourceLabel: source === 'github' ? 'GitHub' : source === 'har' ? 'HAR' : 'Fichiers locaux',
+      imported: importedCount,
+      duplicates,
+      failed,
+    });
 
     if (firstLoaded) {
       await loadScoreFromBytes(firstLoaded.fileName, firstLoaded.bytes, firstLoaded.title, {
@@ -1429,93 +1637,320 @@ export default function App() {
     return saved;
   }
 
+  async function loadCourseHarCandidates() {
+    if (courseHarCacheRef.current) return courseHarCacheRef.current;
+    const res = await fetch(`${import.meta.env.BASE_URL}${COURSE_HAR_PACK_PATH}`);
+    if (!res.ok) {
+      throw new Error(`Impossible de charger le pack HAR du cours (${res.status}).`);
+    }
+    const text = await res.text();
+    const parsed = parseSongsterrHar(text, 'musique_cours.har');
+    courseHarCacheRef.current = parsed;
+    return parsed;
+  }
+
+  async function handleImportCourseHarPack() {
+    if (importingCoursePack) return;
+    setImportingCoursePack(true);
+    setError('');
+    try {
+      const candidates = await loadCourseHarCandidates();
+      let imported = 0;
+      const duplicates: string[] = [];
+      for (const cand of candidates) {
+        const dup = findDuplicateSong(librarySongsRef.current, {
+          title: cand.title,
+          artist: cand.artist,
+          songsterrSongId: cand.songId,
+          payload: cand.musicXml,
+        });
+        if (dup) {
+          duplicates.push(`${cand.title} — ${cand.artist}`);
+          continue;
+        }
+        const meta = cand.songId !== undefined ? COURSE_HAR_SONGS[cand.songId] : undefined;
+        const slug = `${cand.title}-${cand.artist}`.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+        await handleSaveSongToLibrary({
+          title: meta?.title ?? cand.title,
+          artist: meta?.artist ?? cand.artist,
+          style: meta?.style ?? 'Funk / Soul',
+          folderId: '',
+          difficulty: 'Intermédiaire',
+          mastery: 'nouveau',
+          favorite: false,
+          tempoBpm: cand.tempoBpm,
+          tuningLabel: formatTuningLabel(cand.bassTuning),
+          measureCount: cand.measureCount,
+          trackCount: cand.trackCount,
+          hasBassTrack: cand.hasBassTrack,
+          source: 'har',
+          fileFormat: 'musicxml',
+          fileName: `${slug}.musicxml`,
+          songsterrSongId: cand.songId,
+          payload: cand.musicXml,
+          songsterrJsonPayload: JSON.stringify(cand.songJson, null, 2),
+        });
+        imported++;
+      }
+      setBatchReport({
+        sourceLabel: 'Pack 10 morceaux du cours',
+        imported,
+        duplicates,
+        failed: [],
+      });
+      setNotice(
+        imported > 0
+          ? `${imported} morceau(x) du cours ajouté(s) à votre bibliothèque.`
+          : 'Les 10 morceaux du cours sont déjà présents dans votre bibliothèque.'
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setImportingCoursePack(false);
+    }
+  }
+
+  async function handleOpenCourseHarSong(songId: number) {
+    setOpeningHarSongId(songId);
+    setError('');
+    try {
+      const existing = librarySongsRef.current.find(
+        (s) => !s.deletedAt && s.songsterrSongId === songId
+      );
+      if (existing) {
+        await playLibrarySong(existing);
+        return;
+      }
+
+      const candidates = await loadCourseHarCandidates();
+      const cand = candidates.find((c) => c.songId === songId);
+      if (!cand) {
+        throw new Error(`Morceau #${songId} introuvable dans le pack HAR du cours.`);
+      }
+      const meta = COURSE_HAR_SONGS[songId];
+      const slug = `${cand.title}-${cand.artist}`.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      const saved = await handleSaveSongToLibrary({
+        title: meta?.title ?? cand.title,
+        artist: meta?.artist ?? cand.artist,
+        style: meta?.style ?? 'Funk / Soul',
+        folderId: '',
+        difficulty: 'Intermédiaire',
+        mastery: 'nouveau',
+        favorite: false,
+        tempoBpm: cand.tempoBpm,
+        tuningLabel: formatTuningLabel(cand.bassTuning),
+        measureCount: cand.measureCount,
+        trackCount: cand.trackCount,
+        hasBassTrack: cand.hasBassTrack,
+        source: 'har',
+        fileFormat: 'musicxml',
+        fileName: `${slug}.musicxml`,
+        songsterrSongId: cand.songId,
+        payload: cand.musicXml,
+        songsterrJsonPayload: JSON.stringify(cand.songJson, null, 2),
+      });
+      await playLibrarySong(saved);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOpeningHarSongId(null);
+    }
+  }
+
   const focusTrack = tracks[focusTrackIndex] ?? tracks[0] ?? null;
+  const activeSongsCount = librarySongs.filter((s) => !s.deletedAt).length;
+  const isExerciseMode = activeView === 'parcours' && activeExercise !== null;
+  const showScoreSurface = activeView === 'practice' || isExerciseMode;
+
+  // Flush any deferred alphaTab render & reflow whenever the score surface becomes visible or resizes
+  useEffect(() => {
+    if (!showScoreSurface) return;
+    const host = scoreHostRef.current;
+    const api = apiRef.current;
+    if (!host || !api) return;
+
+    const flushVisibleRender = () => {
+      const width = host.clientWidth;
+      if (width < 120) return;
+
+      const pending = pendingScoreRenderRef.current;
+      if (pending) {
+        pendingScoreRenderRef.current = null;
+        needsVisibleRerenderRef.current = false;
+        api.renderScore(pending.score, pending.visible);
+        return;
+      }
+
+      if (
+        scoreRef.current &&
+        (needsVisibleRerenderRef.current ||
+          (alphaTabHostRef.current && alphaTabHostRef.current.clientHeight < 40))
+      ) {
+        needsVisibleRerenderRef.current = false;
+        api.render();
+      }
+    };
+
+    const raf1 = window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(flushVisibleRender);
+    });
+
+    const observer = new ResizeObserver(() => {
+      if (host.clientWidth >= 120 && (pendingScoreRenderRef.current || needsVisibleRerenderRef.current)) {
+        flushVisibleRender();
+      }
+    });
+    observer.observe(host);
+
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      observer.disconnect();
+    };
+  }, [showScoreSurface, isExerciseMode, activeExercise?.alphaTex]);
+
+  const homeCompletedObligatory = Object.entries(courseProgress.sessions).filter(
+    ([id, entry]) => !id.endsWith('-F') && entry.declared.completed
+  ).length;
+  const homeMeasuredSeconds =
+    Object.values(courseProgress.sessions).reduce(
+      (acc, entry) => acc + (entry.measured.practiceSeconds || 0),
+      0
+    ) + (timerRunning ? elapsedSeconds : 0);
 
   return (
-    <div className="min-h-screen bg-[#0d0b12] text-[#ede9f5] pb-24">
-      {/* 60-30-10 Header: Strict 3-zone bass-practice navigation */}
-      <header className="border-b border-[#2b253d] bg-[#161320]/95 backdrop-blur">
-        <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-6 px-6 py-3.5">
-          {/* Zone 1: Brand Identity */}
+    <div
+      className={`min-h-screen bg-[#0d0b12] text-[#ede9f5] ${
+        showScoreSurface ? 'pb-24' : 'pb-12'
+      }`}
+    >
+      {/* Strict 3-zone Top Bar: Gallu Brand — 4 nav links — 1 unified Import menu */}
+      <header className="sticky top-0 z-40 border-b border-[#2b253d] bg-[#161320]/95 backdrop-blur">
+        <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-8 px-6 py-3">
+          {/* Zone 1: Gallu Logo + Bass Cours (returns to Opening Screen) */}
           <button
             type="button"
-            onClick={() => setActiveView('practice')}
-            className="flex items-center gap-2 font-['Outfit'] text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0"
+            onClick={() => setActiveView('home')}
+            className="flex shrink-0 items-center gap-2.5 whitespace-nowrap group"
+            title="Retour à l'accueil Bass Cours"
           >
-            <span>Bass_Cours</span>
-            <span aria-hidden="true" className="text-[#5c5375] font-normal">
-              ·
-            </span>
-            <span className="text-xs font-medium text-[#c9a7eb]">
-              {practiceMode === 'guitar'
-                ? 'Pratique Guitare'
-                : practiceMode === 'drums'
-                ? 'Pratique Batterie'
-                : practiceMode === 'all'
-                ? 'Vue Complète'
-                : 'Pratique Basse'}
+            <img
+              src={galluMascot}
+              alt="Gallu"
+              className="h-9 w-9 rounded-lg border border-[#3a3154] object-cover object-[58%_22%] transition-transform group-hover:scale-105"
+              referrerPolicy="no-referrer"
+            />
+            <span className="font-['Outfit'] text-lg font-bold tracking-tight text-white">
+              Bass Cours
             </span>
           </button>
 
-          {/* Zone 2: Clean 3-tab navigation focused on learning instruments */}
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+          {/* Zone 2: 3 clear destinations */}
+          <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
             <button
               type="button"
-              onClick={() => setActiveView('practice')}
-              className={`inline-flex items-center gap-1.5 border-b-2 py-1 transition-colors whitespace-nowrap shrink-0 ${
-                activeView === 'practice'
+              onClick={() => setActiveView('parcours')}
+              className={`border-b-2 py-1 transition-colors whitespace-nowrap shrink-0 ${
+                activeView === 'parcours'
                   ? 'border-[#8a4fd1] text-white'
                   : 'border-transparent text-[#a39bb8] hover:text-white'
               }`}
             >
-              <Music2 className="h-3.5 w-3.5 text-[#c9a7eb]" />
-              Pratiquer
+              Parcours
             </button>
 
             <button
               type="button"
               onClick={() => setActiveView('library')}
-              className={`inline-flex items-center gap-1.5 border-b-2 py-1 transition-colors whitespace-nowrap shrink-0 ${
+              className={`border-b-2 py-1 transition-colors whitespace-nowrap shrink-0 ${
                 activeView === 'library'
                   ? 'border-[#8a4fd1] text-white'
                   : 'border-transparent text-[#a39bb8] hover:text-white'
               }`}
             >
-              <Library className="h-3.5 w-3.5 text-[#c9a7eb]" />
-              Mes Morceaux ({librarySongs.length})
+              Bibliothèque{' '}
+              <span className="ml-0.5 font-['JetBrains_Mono'] text-xs text-[#8f86a8] tabular-nums">
+                {activeSongsCount}
+              </span>
             </button>
 
             <button
               type="button"
-              onClick={() => setHarModalOpen(true)}
-              className="inline-flex items-center gap-1.5 border-b-2 border-transparent py-1 text-[#b8b0cc] transition-colors hover:text-[#e3d1f7] whitespace-nowrap shrink-0"
+              onClick={() => setActiveView('practice')}
+              className={`border-b-2 py-1 transition-colors whitespace-nowrap shrink-0 ${
+                activeView === 'practice'
+                  ? 'border-[#8a4fd1] text-white'
+                  : 'border-transparent text-[#a39bb8] hover:text-white'
+              }`}
             >
-              <Radio className="h-3.5 w-3.5 text-[#c9a7eb]" />
-              Importer Songsterr
+              Lecteur
             </button>
           </nav>
 
-          {/* Zone 3: Single Primary CTA */}
-          <div className="flex items-center gap-2.5 shrink-0">
-            {pendingDraft ? (
-              <button
-                type="button"
-                onClick={() => setSaveModalOpen(true)}
-                className="inline-flex items-center gap-2 rounded-lg bg-[#663399] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#7b42b5] whitespace-nowrap shrink-0"
+          {/* Zone 3: Unified Importer menu (Local / HAR + Songsterr — no GitHub) */}
+          <div ref={importMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setImportMenuOpen((v) => !v)}
+              aria-expanded={importMenuOpen}
+              aria-haspopup="menu"
+              className="inline-flex items-center gap-2 rounded-lg bg-[#663399] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#7b42b5] whitespace-nowrap shrink-0"
+            >
+              <Upload className="h-3.5 w-3.5" />
+              Importer
+              <ChevronDown
+                className={`h-3.5 w-3.5 transition-transform ${
+                  importMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {importMenuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 mt-2 w-64 overflow-hidden rounded-xl border border-[#2b253d] bg-[#161320] py-1.5 shadow-xl shadow-black/40"
               >
-                <FolderPlus className="h-3.5 w-3.5" />
-                Sauvegarder ce morceau
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 rounded-lg bg-[#663399] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#7b42b5] whitespace-nowrap shrink-0"
-              >
-                <Upload className="h-3.5 w-3.5" />
-                + Fichier(s) / HAR
-              </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setImportMenuOpen(false);
+                    fileInputRef.current?.click();
+                  }}
+                  className="flex w-full items-start gap-3 px-4 py-2.5 text-left transition-colors hover:bg-[#1e1a2b]"
+                >
+                  <Upload className="mt-0.5 h-4 w-4 shrink-0 text-[#c9a7eb]" />
+                  <div>
+                    <div className="text-xs font-semibold text-white">
+                      Fichier(s) local / HAR
+                    </div>
+                    <div className="text-[11px] text-[#8f86a8]">
+                      GP, MusicXML, AlphaTex, JSON
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setImportMenuOpen(false);
+                    setHarModalOpen(true);
+                  }}
+                  className="flex w-full items-start gap-3 px-4 py-2.5 text-left transition-colors hover:bg-[#1e1a2b]"
+                >
+                  <Radio className="mt-0.5 h-4 w-4 shrink-0 text-[#c9a7eb]" />
+                  <div>
+                    <div className="text-xs font-semibold text-white">
+                      Importer Songsterr
+                    </div>
+                    <div className="text-[11px] text-[#8f86a8]">
+                      Coller JSON ou capture réseau HAR
+                    </div>
+                  </div>
+                </button>
+              </div>
             )}
+
             <input
               ref={fileInputRef}
               type="file"
@@ -1529,266 +1964,399 @@ export default function App() {
             />
           </div>
         </div>
-      </header>
 
-      <main className="mx-auto max-w-[1600px] px-6 pt-5">
-        {/* Mobile navigation */}
-        <div className="mb-4 flex flex-wrap items-center gap-2 md:hidden">
+        {/* Compact single-row mobile navigation */}
+        <div className="flex items-center gap-4 overflow-x-auto border-t border-[#2b253d] px-6 py-2 text-xs font-medium md:hidden">
           <button
             type="button"
-            onClick={() => setActiveView('practice')}
-            className={`rounded-lg border px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
-              activeView === 'practice'
-                ? 'border-[#8a4fd1] bg-[#663399] text-white'
-                : 'border-[#2b253d] bg-[#161320] text-[#b8b0cc]'
+            onClick={() => setActiveView('parcours')}
+            className={`border-b-2 py-0.5 transition-colors whitespace-nowrap ${
+              activeView === 'parcours'
+                ? 'border-[#8a4fd1] text-white'
+                : 'border-transparent text-[#a39bb8]'
             }`}
           >
-            Pratiquer
+            Parcours
           </button>
           <button
             type="button"
             onClick={() => setActiveView('library')}
-            className={`rounded-lg border px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
+            className={`border-b-2 py-0.5 transition-colors whitespace-nowrap ${
               activeView === 'library'
-                ? 'border-[#8a4fd1] bg-[#663399] text-white'
-                : 'border-[#2b253d] bg-[#161320] text-[#b8b0cc]'
+                ? 'border-[#8a4fd1] text-white'
+                : 'border-transparent text-[#a39bb8]'
             }`}
           >
-            Mes Morceaux ({librarySongs.length})
+            Bibliothèque {activeSongsCount}
           </button>
           <button
             type="button"
-            onClick={() => setHarModalOpen(true)}
-            className="rounded-lg border border-[#2b253d] bg-[#161320] px-3 py-1.5 text-xs font-medium text-[#ede9f5] whitespace-nowrap"
+            onClick={() => setActiveView('practice')}
+            className={`border-b-2 py-0.5 transition-colors whitespace-nowrap ${
+              activeView === 'practice'
+                ? 'border-[#8a4fd1] text-white'
+                : 'border-transparent text-[#a39bb8]'
+            }`}
           >
-            Importer Songsterr
+            Lecteur
           </button>
         </div>
+      </header>
 
-        {/* View 1: Practice View (kept mounted so alphaTab keeps canvas & scroll state) */}
-        <div className={activeView === 'practice' ? 'space-y-4' : 'hidden'}>
-          <section className="flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <h1 className="font-['Outfit'] text-2xl font-bold tracking-tight text-white [text-wrap:balance]">
-                {scoreTitle}
-              </h1>
-              <p className="mt-1 text-xs text-[#a39bb8]">{scoreSubtitle}</p>
-              {notice && (
-                <p className="mt-2 rounded-lg border border-[#663399]/60 bg-[#663399]/15 px-3 py-1.5 text-xs text-[#e3d1f7]">
-                  {notice}
-                </p>
-              )}
-              {error && <p className="mt-2 text-xs text-red-400">{error}</p>}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {/* Sélecteur d'instrument : Basse / Guitare (Tab+Partition) / Batterie / Complet */}
-              <div
-                className="inline-flex items-center rounded-lg border border-[#2b253d] bg-[#161320] p-1"
-                role="group"
-                aria-label="Mode instrument"
-              >
-                {(
-                  [
-                    ['bass', 'Basse', tracks.some((t) => configs[t.index]?.role === 'bass')],
-                    ['guitar', 'Guitare', tracks.some((t) => configs[t.index]?.role === 'guitar')],
-                    ['drums', 'Batterie', tracks.some((t) => configs[t.index]?.role === 'drums')],
-                    ['all', 'Complet', tracks.length > 0],
-                  ] as const
-                ).map(([modeKey, label, available]) => (
-                  <button
-                    key={modeKey}
-                    type="button"
-                    disabled={!available}
-                    onClick={() => handleChangePracticeMode(modeKey)}
-                    aria-pressed={practiceMode === modeKey}
-                    className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                      practiceMode === modeKey
-                        ? 'bg-[#663399] text-white font-semibold'
-                        : available
-                        ? 'text-[#b8b0cc] hover:text-white'
-                        : 'text-[#5c5375] cursor-not-allowed'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-
-              <button
-                type="button"
-                disabled={exportingPdf || tracks.length === 0}
-                onClick={() => void handleExportPdf()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#2b253d] bg-[#161320] px-3.5 py-2 text-xs font-medium text-[#ede9f5] hover:bg-[#1e1a2b] disabled:opacity-40 whitespace-nowrap shrink-0"
-                title="Exporter la partition affichée au format PDF"
-              >
-                {exportingPdf ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#c9a7eb]" />
-                ) : (
-                  <FileDown className="h-3.5 w-3.5 text-[#c9a7eb]" />
-                )}
-                {exportingPdf ? 'Export PDF…' : 'Exporter PDF'}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowTuner((v) => !v)}
-                aria-expanded={showTuner}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  showTuner
-                    ? 'border-[#8a4fd1] bg-[#663399] text-white'
-                    : 'border-[#2b253d] bg-[#161320] text-[#ede9f5] hover:bg-[#1e1a2b]'
-                }`}
-              >
-                <Mic className="h-3.5 w-3.5 text-[#c9a7eb]" />
-                Accordeur / Micro
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowMixer((v) => !v)}
-                aria-expanded={showMixer}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                  showMixer
-                    ? 'border-[#8a4fd1] bg-[#663399] text-white'
-                    : 'border-[#2b253d] bg-[#161320] text-[#ede9f5] hover:bg-[#1e1a2b]'
-                }`}
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-                Mixeur ({tracks.length})
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveView('library')}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#2b253d] bg-[#161320] px-3.5 py-2 text-xs font-medium text-[#ede9f5] hover:bg-[#1e1a2b] whitespace-nowrap shrink-0"
-              >
-                <FolderOpen className="h-3.5 w-3.5 text-[#c9a7eb]" />
-                Changer de morceau
-              </button>
-            </div>
-          </section>
-
-          {/* Practice HUD: Bass / Guitar Fretboard / Drum Kit + Customizable Metronome */}
-          <PracticeKaraokeHud
-            focusTrack={focusTrack}
-            focusRole={configs[focusTrackIndex]?.role}
-            snapshot={snapshot}
-            baseTempoBpm={baseTempoBpm}
-            targetBpm={targetBpm}
-            onTargetBpmChange={handleTargetBpmChange}
-            metronomeOn={metronomeOn}
-            onToggleMetronome={handleToggleMetronome}
-            metronomeConfig={metronomeConfig}
-            onUpdateMetronomeConfig={handleUpdateMetronomeConfig}
-            onPreviewMetronomeClick={(kind) =>
-              playMetronomeClick(metronomeConfigRef.current, kind ?? 'downbeat')
-            }
-            countInOn={countInOn}
-            onToggleCountIn={handleToggleCountIn}
-            isLooping={isLooping}
-            hasRange={hasRange}
-            onToggleLoop={handleToggleLoop}
-            onLoopCurrentBar={handleLoopCurrentBar}
-            onClearLoop={handleClearLoop}
-            speedTrainer={speedTrainer}
-            onToggleSpeedTrainer={handleToggleSpeedTrainer}
-            onUpdateSpeedTrainer={handleUpdateSpeedTrainer}
-            onResetSpeedTrainer={handleResetSpeedTrainer}
-            showFretboard={showFretboard}
-            onToggleFretboard={() => setShowFretboard((v) => !v)}
-            liveMatchStatus={liveMatchStatus}
-            onPreviewMidi={handlePreviewMidi}
+      <main className="mx-auto max-w-[1600px] px-6 pt-5">
+        {/* Opening Screen — Gallu & Bass Cours */}
+        {activeView === 'home' && (
+          <HomeView
+            completedObligatory={homeCompletedObligatory}
+            totalObligatory={104}
+            measuredTotalSeconds={homeMeasuredSeconds}
+            libraryCount={activeSongsCount}
+            hasResumeTarget={homeCompletedObligatory < 104}
+            onStartParcours={() => {
+              setResumeTriggerNonce((n) => n + 1);
+              setActiveView('parcours');
+            }}
+            onOpenLibrary={() => setActiveView('library')}
+            onOpenPlayer={() => setActiveView('practice')}
+            onOpenTour={() => setTourOpen(true)}
           />
+        )}
 
-          {/* Collapsible Bass Tuner & Live Note Detector Strip */}
-          <BassTunerStrip
-            open={showTuner}
-            expectedNote={snapshot.beat && !snapshot.beat.isRest ? snapshot.beat.notes[0] ?? null : null}
-            isRest={Boolean(snapshot.beat?.isRest)}
-            onClose={() => setShowTuner(false)}
-            onLiveMatchChange={handleLiveMatchChange}
-          />
+        {/* Shared Workspace keeping Parcours & the single alphaTab canvas stably mounted */}
+        <div
+          className={
+            isExerciseMode
+              ? 'grid grid-cols-1 gap-5 lg:grid-cols-[360px_minmax(0,1fr)] lg:items-start'
+              : activeView === 'practice'
+              ? 'space-y-4'
+              : activeView === 'parcours'
+              ? 'block'
+              : 'hidden'
+          }
+        >
+          {/* Parcours View / Left Exercise Rail (stays mounted for zero loss of state!) */}
+          <div className={activeView === 'parcours' ? 'min-w-0' : 'hidden'}>
+            <ParcoursView
+              isActive={activeView === 'parcours'}
+              progress={courseProgress}
+              onProgressChange={handleCourseProgressChange}
+              activeExercise={activeExercise}
+              activeBpm={targetBpm}
+              onChangeBpm={handleTargetBpmChange}
+              onSelectExercise={(ctx, _playlist, initialBpm) =>
+                handleOpenCourseExercise(ctx, initialBpm)
+              }
+              onExitExercise={handleExitCourseExercise}
+              onOpenCourseHarSong={(songId) => void handleOpenCourseHarSong(songId)}
+              openingHarSongId={openingHarSongId}
+              timerRunning={timerRunning}
+              elapsedSeconds={elapsedSeconds}
+              onToggleTimer={handleToggleTimer}
+              onResetTimer={handleResetTimer}
+              resumeTriggerNonce={resumeTriggerNonce}
+            />
+          </div>
 
-          {/* Full-width Score / Tablature (with optional collapsible Mixer drawer) */}
-          <section
-            className={
-              showMixer
-                ? 'grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start'
-                : 'block'
-            }
-          >
-            <div className="overflow-hidden rounded-xl border border-[#2b253d] bg-[#161320]">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#2b253d] px-4 py-2.5">
-                <div className="flex items-center gap-2 text-xs text-[#c6bed8]">
-                  <Music2 className="h-4 w-4 text-[#c9a7eb]" />
-                  <span className="font-semibold text-white">
-                    {practiceMode === 'guitar'
-                      ? 'Tablature & Partition Guitare'
-                      : practiceMode === 'drums'
-                      ? 'Partition Batterie (5 lignes)'
-                      : practiceMode === 'all'
-                      ? 'Partition Complète'
-                      : 'Tablature & Partition Basse'}
-                  </span>
-                  <span aria-hidden="true" className="text-[#5c5375]">
-                    ·
-                  </span>
-                  <span className="text-[#8f86a8]">
-                    Cliquez sur une note pour y sauter, ou glissez pour boucler une mesure
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-3">
-                  <div className="flex items-center gap-1 rounded-md border border-[#2b253d] bg-[#0d0b12]/70 p-0.5 font-mono text-[11px]">
-                    {[0.85, 1, 1.25].map((z) => (
-                      <button
-                        key={z}
-                        type="button"
-                        onClick={() => handleScoreZoomChange(z)}
-                        className={`rounded px-2 py-0.5 tabular-nums transition-colors ${
-                          scoreZoom === z
-                            ? 'bg-[#663399] text-white font-semibold'
-                            : 'text-[#8f86a8] hover:text-white'
-                        }`}
-                        title={`Zoom partition ${Math.round(z * 100)}%`}
-                      >
-                        {Math.round(z * 100)}%
-                      </button>
-                    ))}
+          {/* Single Shared Score Surface (full song tools in Lecteur, focused exercise tab in Parcours) */}
+          <div className={showScoreSurface ? 'min-w-0 space-y-4' : 'hidden'}>
+            {activeView === 'practice' && (
+              <>
+                <section className="flex flex-wrap items-end justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <h1 className="font-['Outfit'] text-2xl font-bold tracking-tight text-white [text-wrap:balance]">
+                        {scoreTitle}
+                      </h1>
+                      {pendingDraft && (
+                        <button
+                          type="button"
+                          onClick={() => setSaveModalOpen(true)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[#663399]/60 bg-[#663399]/20 px-3 py-1 text-xs font-medium text-[#e3d1f7] transition-colors hover:bg-[#663399]/35 whitespace-nowrap"
+                        >
+                          <FolderPlus className="h-3.5 w-3.5" />
+                          Sauvegarder
+                        </button>
+                      )}
+                    </div>
+                    <p className="mt-1 text-xs text-[#a39bb8]">{scoreSubtitle}</p>
+                    {notice && (
+                      <p className="mt-2 rounded-lg border border-[#663399]/50 bg-[#663399]/15 px-3 py-1.5 text-xs text-[#e3d1f7]">
+                        {notice}
+                      </p>
+                    )}
+                    {error && <p className="mt-2 text-xs text-red-400">{error}</p>}
                   </div>
-                  <span className="font-mono text-xs text-[#a39bb8] tabular-nums">
-                    {visibleTrackIndexes.length} piste(s) affichée(s)
-                  </span>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {/* Single source of truth for instrument visibility */}
+                    <div
+                      className="inline-flex items-center rounded-lg border border-[#2b253d] bg-[#161320] p-1"
+                      role="group"
+                      aria-label="Mode instrument"
+                    >
+                      {(
+                        [
+                          ['bass', 'Basse', tracks.some((t) => configs[t.index]?.role === 'bass')],
+                          ['guitar', 'Guitare', tracks.some((t) => configs[t.index]?.role === 'guitar')],
+                          ['drums', 'Batterie', tracks.some((t) => configs[t.index]?.role === 'drums')],
+                          ['all', 'Complet', tracks.length > 0],
+                        ] as const
+                      ).map(([modeKey, label, available]) => (
+                        <button
+                          key={modeKey}
+                          type="button"
+                          disabled={!available}
+                          onClick={() => handleChangePracticeMode(modeKey)}
+                          aria-pressed={practiceMode === modeKey}
+                          className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                            practiceMode === modeKey
+                              ? 'bg-[#663399] text-white font-semibold'
+                              : available
+                              ? 'text-[#b8b0cc] hover:text-white'
+                              : 'text-[#5c5375] cursor-not-allowed'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowTuner((v) => !v)}
+                      aria-expanded={showTuner}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        showTuner
+                          ? 'border-[#8a4fd1] bg-[#663399] text-white'
+                          : 'border-[#2b253d] bg-[#161320] text-[#ede9f5] hover:bg-[#1e1a2b]'
+                      }`}
+                    >
+                      <Mic className="h-3.5 w-3.5 text-[#c9a7eb]" />
+                      Accordeur
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowMixer((v) => !v)}
+                      aria-expanded={showMixer}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        showMixer
+                          ? 'border-[#8a4fd1] bg-[#663399] text-white'
+                          : 'border-[#2b253d] bg-[#161320] text-[#ede9f5] hover:bg-[#1e1a2b]'
+                      }`}
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5" />
+                      Mixeur ({tracks.length})
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={exportingPdf || tracks.length === 0}
+                      onClick={() => void handleExportPdf()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[#2b253d] bg-[#161320] px-3 py-2 text-xs font-medium text-[#ede9f5] hover:bg-[#1e1a2b] disabled:opacity-40 whitespace-nowrap shrink-0"
+                      title="Exporter la partition affichée au format PDF"
+                    >
+                      {exportingPdf ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-[#c9a7eb]" />
+                      ) : (
+                        <FileDown className="h-3.5 w-3.5 text-[#c9a7eb]" />
+                      )}
+                      {exportingPdf ? 'Export…' : 'PDF'}
+                    </button>
+                  </div>
+                </section>
+
+                {/* Practice HUD (no duplicate BPM strip — single BPM lives in bottom transport) */}
+                <PracticeKaraokeHud
+                  focusTrack={focusTrack}
+                  focusRole={configs[focusTrackIndex]?.role}
+                  snapshot={snapshot}
+                  baseTempoBpm={baseTempoBpm}
+                  targetBpm={targetBpm}
+                  onTargetBpmChange={handleTargetBpmChange}
+                  metronomeOn={metronomeOn}
+                  onToggleMetronome={handleToggleMetronome}
+                  metronomeConfig={metronomeConfig}
+                  onUpdateMetronomeConfig={handleUpdateMetronomeConfig}
+                  onPreviewMetronomeClick={(kind) =>
+                    playMetronomeClick(metronomeConfigRef.current, kind ?? 'downbeat')
+                  }
+                  countInOn={countInOn}
+                  onToggleCountIn={handleToggleCountIn}
+                  isLooping={isLooping}
+                  hasRange={hasRange}
+                  onToggleLoop={handleToggleLoop}
+                  onLoopCurrentBar={handleLoopCurrentBar}
+                  onClearLoop={handleClearLoop}
+                  speedTrainer={speedTrainer}
+                  onToggleSpeedTrainer={handleToggleSpeedTrainer}
+                  onUpdateSpeedTrainer={handleUpdateSpeedTrainer}
+                  onResetSpeedTrainer={handleResetSpeedTrainer}
+                  showFretboard={showFretboard}
+                  onToggleFretboard={() => setShowFretboard((v) => !v)}
+                  liveMatchStatus={liveMatchStatus}
+                  onPreviewMidi={handlePreviewMidi}
+                />
+
+                <BassTunerStrip
+                  open={showTuner}
+                  expectedNote={
+                    snapshot.beat && !snapshot.beat.isRest ? snapshot.beat.notes[0] ?? null : null
+                  }
+                  isRest={Boolean(snapshot.beat?.isRest)}
+                  onClose={() => setShowTuner(false)}
+                  onLiveMatchChange={handleLiveMatchChange}
+                />
+              </>
+            )}
+
+            {/* Score canvas container (always in this exact DOM node — zero alphaTab detaches!) */}
+            <section
+              className={
+                activeView === 'practice' && showMixer
+                  ? 'grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start'
+                  : 'block'
+              }
+            >
+              <div className="overflow-hidden rounded-xl border border-[#2b253d] bg-[#161320]">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#2b253d] px-4 py-2.5">
+                  <div className="flex items-center gap-2 text-xs text-[#c6bed8]">
+                    <Music2 className="h-4 w-4 text-[#c9a7eb]" />
+                    <span className="font-semibold text-white">
+                      {isExerciseMode
+                        ? 'Tablature interactive de l’exercice'
+                        : practiceMode === 'guitar'
+                        ? 'Tablature & Partition Guitare'
+                        : practiceMode === 'drums'
+                        ? 'Partition Batterie (5 lignes)'
+                        : practiceMode === 'all'
+                        ? 'Partition Complète'
+                        : 'Tablature & Partition Basse'}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {isExerciseMode && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleToggleMetronome}
+                          aria-pressed={metronomeOn}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                            metronomeOn
+                              ? 'border-[#8a4fd1] bg-[#663399]/30 text-[#e3d1f7]'
+                              : 'border-[#2b253d] bg-[#0d0b12]/70 text-[#a39bb8] hover:text-white'
+                          }`}
+                        >
+                          <Volume2 className="h-3 w-3" />
+                          Clic
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleToggleCountIn}
+                          aria-pressed={countInOn}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                            countInOn
+                              ? 'border-[#8a4fd1] bg-[#663399]/30 text-[#e3d1f7]'
+                              : 'border-[#2b253d] bg-[#0d0b12]/70 text-[#a39bb8] hover:text-white'
+                          }`}
+                        >
+                          <Timer className="h-3 w-3" />
+                          Décompte
+                        </button>
+                        <button
+                          type="button"
+                          onClick={hasRange ? handleToggleLoop : handleLoopCurrentBar}
+                          aria-pressed={isLooping}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                            isLooping
+                              ? 'border-[#8a4fd1] bg-[#663399]/30 text-[#e3d1f7]'
+                              : 'border-[#2b253d] bg-[#0d0b12]/70 text-[#a39bb8] hover:text-white'
+                          }`}
+                        >
+                          <Repeat className="h-3 w-3" />
+                          Boucle
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowTuner((v) => !v)}
+                          aria-pressed={showTuner}
+                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                            showTuner
+                              ? 'border-[#8a4fd1] bg-[#663399]/30 text-[#e3d1f7]'
+                              : 'border-[#2b253d] bg-[#0d0b12]/70 text-[#a39bb8] hover:text-white'
+                          }`}
+                        >
+                          <Mic className="h-3 w-3" />
+                          Accordeur
+                        </button>
+                      </>
+                    )}
+
+                    <div className="flex items-center gap-1 rounded-md border border-[#2b253d] bg-[#0d0b12]/70 p-0.5 font-mono text-[11px]">
+                      {[0.85, 1, 1.25].map((z) => (
+                        <button
+                          key={z}
+                          type="button"
+                          onClick={() => handleScoreZoomChange(z)}
+                          className={`rounded px-2 py-0.5 tabular-nums transition-colors ${
+                            scoreZoom === z
+                              ? 'bg-[#663399] text-white font-semibold'
+                              : 'text-[#8f86a8] hover:text-white'
+                          }`}
+                          title={`Zoom partition ${Math.round(z * 100)}%`}
+                        >
+                          {Math.round(z * 100)}%
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {isExerciseMode && showTuner && (
+                  <div className="border-b border-[#2b253d] bg-[#0d0b12] p-3">
+                    <BassTunerStrip
+                      open={showTuner}
+                      expectedNote={
+                        snapshot.beat && !snapshot.beat.isRest ? snapshot.beat.notes[0] ?? null : null
+                      }
+                      isRest={Boolean(snapshot.beat?.isRest)}
+                      onClose={() => setShowTuner(false)}
+                      onLiveMatchChange={handleLiveMatchChange}
+                    />
+                  </div>
+                )}
+
+                <div
+                  ref={scoreHostRef}
+                  className={`relative overflow-auto bg-[#faf9fc] p-3 text-[#14111b] ${
+                    isExerciseMode
+                      ? 'h-[62vh] min-h-[380px] max-h-[720px]'
+                      : 'h-[60vh] min-h-[440px] max-h-[820px]'
+                  }`}
+                >
+                  <div ref={alphaTabHostRef} className="at-wrap" />
                 </div>
               </div>
 
-              <div
-                ref={scoreHostRef}
-                className="relative h-[60vh] min-h-[440px] max-h-[820px] overflow-auto bg-[#faf9fc] p-3 text-[#14111b]"
-              >
-                <div ref={alphaTabHostRef} className="at-wrap" />
-              </div>
-            </div>
-
-            {showMixer && (
-              <TrackMixerPanel
-                tracks={tracks}
-                configs={configs}
-                visibleTrackIndexes={visibleTrackIndexes}
-                focusTrackIndex={focusTrackIndex}
-                masterVolume={masterVolume}
-                masteringPreset={masteringPreset}
-                onMasteringPresetChange={handleMasteringPresetChange}
-                onMasterVolumeChange={handleMasterVolumeChange}
-                onToggleTrackVisible={handleToggleTrackVisible}
-                onApplyPresetVisibility={handleApplyPresetVisibility}
-                onSelectFocusTrack={handleSelectFocusTrack}
-                onUpdateTrackConfig={handleUpdateTrackConfig}
-                onClose={() => setShowMixer(false)}
-              />
-            )}
-          </section>
+              {activeView === 'practice' && showMixer && (
+                <TrackMixerPanel
+                  tracks={tracks}
+                  configs={configs}
+                  visibleTrackIndexes={visibleTrackIndexes}
+                  focusTrackIndex={focusTrackIndex}
+                  masterVolume={masterVolume}
+                  masteringPreset={masteringPreset}
+                  onMasteringPresetChange={handleMasteringPresetChange}
+                  onMasterVolumeChange={handleMasterVolumeChange}
+                  onToggleTrackVisible={handleToggleTrackVisible}
+                  onSelectFocusTrack={handleSelectFocusTrack}
+                  onUpdateTrackConfig={handleUpdateTrackConfig}
+                  onClose={() => setShowMixer(false)}
+                />
+              )}
+            </section>
+          </div>
         </div>
 
         {/* View 2: Persistent Folder / Style / Artist Library Browser */}
@@ -1826,86 +2394,187 @@ export default function App() {
               setLibrarySongs((prev) => prev.map((s) => (s.id === songId ? updated : s)));
             }}
             onDeleteSong={async (songId) => {
-              await deleteLibrarySong(songId);
-              setLibrarySongs((prev) => prev.filter((s) => s.id !== songId));
+              const target = librarySongsRef.current.find((s) => s.id === songId);
+              if (!target) return;
+              const trashed: LibrarySong = { ...target, deletedAt: Date.now() };
+              await saveLibrarySong(trashed);
+              setLibrarySongs((prev) => {
+                const next = prev.map((s) => (s.id === songId ? trashed : s));
+                librarySongsRef.current = next;
+                return next;
+              });
               if (activeLibrarySongId === songId) {
                 setActiveLibrarySongId(null);
               }
+              setNotice(`« ${target.title} » déplacé dans la corbeille.`);
             }}
+            onRestoreSong={async (songId) => {
+              const target = librarySongsRef.current.find((s) => s.id === songId);
+              if (!target) return;
+              const restored: LibrarySong = { ...target, deletedAt: undefined };
+              await saveLibrarySong(restored);
+              setLibrarySongs((prev) => {
+                const next = prev.map((s) => (s.id === songId ? restored : s));
+                librarySongsRef.current = next;
+                return next;
+              });
+              setNotice(`« ${target.title} » restauré dans la bibliothèque.`);
+            }}
+            onPermanentDeleteSong={async (songId) => {
+              await deleteLibrarySong(songId);
+              setLibrarySongs((prev) => {
+                const next = prev.filter((s) => s.id !== songId);
+                librarySongsRef.current = next;
+                return next;
+              });
+            }}
+            onEmptyTrash={async () => {
+              const ids = librarySongsRef.current.filter((s) => s.deletedAt).map((s) => s.id);
+              await deleteLibrarySongsBatch(ids);
+              setLibrarySongs((prev) => {
+                const next = prev.filter((s) => !s.deletedAt);
+                librarySongsRef.current = next;
+                return next;
+              });
+            }}
+            onImportBackupJson={async (rawText) => {
+              const backup = parseLibraryBackupJson(rawText);
+              const existingFolderIds = new Set(folders.map((f) => f.id));
+              const newFolders = backup.folders.filter((f) => !existingFolderIds.has(f.id));
+
+              const currentSongs = [...librarySongsRef.current];
+              const newSongs: LibrarySong[] = [];
+              for (const s of backup.songs) {
+                if (currentSongs.some((ex) => ex.id === s.id)) continue;
+                const dup = findDuplicateSong(currentSongs, {
+                  title: s.title,
+                  artist: s.artist,
+                  songsterrSongId: s.songsterrSongId,
+                  payload: s.payload,
+                });
+                if (dup) continue;
+                newSongs.push(s);
+                currentSongs.push(s);
+              }
+
+              await saveLibraryBatch(newFolders, newSongs);
+              if (newFolders.length > 0) {
+                setFolders((prev) => [...prev, ...newFolders].sort((a, b) => a.createdAt - b.createdAt));
+              }
+              if (newSongs.length > 0) {
+                setLibrarySongs((prev) => {
+                  const next = [...newSongs, ...prev].sort((a, b) => b.createdAt - a.createdAt);
+                  librarySongsRef.current = next;
+                  return next;
+                });
+              }
+              setNotice(
+                `Sauvegarde restaurée : ${newFolders.length} nouveau(x) dossier(s), ${newSongs.length} nouveau(x) morceau(x).`
+              );
+            }}
+            batchReport={batchReport}
+            onDismissBatchReport={() => setBatchReport(null)}
             onOpenHarModal={() => setHarModalOpen(true)}
-            onOpenGithubModal={() => setGithubModalOpen(true)}
-            onTriggerLocalImport={() => fileInputRef.current?.click()}
+            onImportCoursePack={() => void handleImportCourseHarPack()}
+            importingCoursePack={importingCoursePack}
           />
         )}
       </main>
 
-      {/* Bottom Transport Dock */}
-      <footer className="fixed inset-x-0 bottom-0 z-30 border-t border-[#2b253d] bg-[#161320]/95 backdrop-blur-md">
-        <div className="mx-auto flex max-w-[1600px] items-center justify-between gap-4 px-6 py-3">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => {
-                cancelActiveCountIn();
-                apiRef.current?.stop();
-                setIsPlaying(false);
-              }}
-              disabled={!playerReady || !soundFontReady || tracks.length === 0}
-              className="flex h-10 w-10 items-center justify-center rounded-full border border-[#2b253d] bg-[#1e1a2b] text-[#ede9f5] transition-colors hover:bg-[#2b253d] disabled:opacity-40"
-              title="Arrêter et revenir au début"
-              aria-label="Stop"
-            >
-              <Square className="h-4 w-4 fill-current" />
-            </button>
+      {/* Single Bottom Transport Dock with the single source of truth for BPM */}
+      {showScoreSurface && (
+        <footer className="fixed inset-x-0 bottom-0 z-30 border-t border-[#2b253d] bg-[#161320]/95 backdrop-blur-md">
+          <div className="mx-auto flex max-w-[1600px] flex-wrap items-center justify-between gap-4 px-6 py-3">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  cancelActiveCountIn();
+                  lastMetronomeSlotRef.current = null;
+                  apiRef.current?.stop();
+                  setIsPlaying(false);
+                }}
+                disabled={!playerReady || !soundFontReady || tracks.length === 0}
+                className="flex h-10 w-10 items-center justify-center rounded-full border border-[#2b253d] bg-[#1e1a2b] text-[#ede9f5] transition-colors hover:bg-[#2b253d] disabled:opacity-40"
+                title="Arrêter et revenir au début"
+                aria-label="Stop"
+              >
+                <Square className="h-4 w-4 fill-current" />
+              </button>
 
-            <button
-              type="button"
-              onClick={handleTogglePlayPause}
-              disabled={!playerReady || !soundFontReady || tracks.length === 0}
-              className="flex h-11 w-11 items-center justify-center rounded-full bg-[#663399] text-white transition-colors hover:bg-[#7b42b5] disabled:opacity-40"
-              title={countingIn ? 'Annuler le décompte' : isPlaying ? 'Pause' : 'Lecture'}
-              aria-label={countingIn ? 'Annuler le décompte' : isPlaying ? 'Pause' : 'Lecture'}
-            >
-              {isPlaying || countingIn ? (
-                <Pause className="h-5 w-5 fill-current" />
-              ) : (
-                <Play className="h-5 w-5 fill-current ml-0.5" />
-              )}
-            </button>
+              <button
+                type="button"
+                onClick={handleTogglePlayPause}
+                disabled={!playerReady || !soundFontReady || tracks.length === 0}
+                className="flex h-11 w-11 items-center justify-center rounded-full bg-[#663399] text-white transition-colors hover:bg-[#7b42b5] disabled:opacity-40"
+                title={countingIn ? 'Annuler le décompte' : isPlaying ? 'Pause' : 'Lecture'}
+                aria-label={countingIn ? 'Annuler le décompte' : isPlaying ? 'Pause' : 'Lecture'}
+              >
+                {isPlaying || countingIn ? (
+                  <Pause className="h-5 w-5 fill-current" />
+                ) : (
+                  <Play className="h-5 w-5 fill-current ml-0.5" />
+                )}
+              </button>
 
-            <span className="text-xs text-[#b8b0cc]">
-              {countingIn
-                ? 'Décompte en cours…'
-                : !soundFontReady
-                ? soundFontProgress !== null
-                  ? `Chargement des instruments studio… ${soundFontProgress}%`
-                  : 'Chargement des instruments studio…'
-                : !playerReady
-                ? 'Initialisation de la partition…'
-                : 'Audio studio SoundFont prêt'}
-            </span>
+              <div className="flex items-center gap-2 text-xs text-[#b8b0cc]">
+                {snapshot.totalBars > 0 && (
+                  <span className="font-['JetBrains_Mono'] text-white tabular-nums">
+                    Mes. {snapshot.barIndex + 1}/{snapshot.totalBars}
+                  </span>
+                )}
+                {snapshot.totalBars > 0 && <span aria-hidden="true">·</span>}
+                <span>
+                  {countingIn
+                    ? 'Décompte…'
+                    : !soundFontReady
+                    ? soundFontProgress !== null
+                      ? `Chargement audio… ${soundFontProgress}%`
+                      : 'Chargement audio…'
+                    : !playerReady
+                    ? 'Préparation…'
+                    : 'Prêt'}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+
+              <div className="flex items-center gap-1.5 text-xs text-[#a39bb8]">
+                <button
+                  type="button"
+                  onClick={() => handleTargetBpmChange(Math.max(30, targetBpm - 5))}
+                  className="rounded border border-[#2b253d] bg-[#1e1a2b] px-2 py-1 font-mono text-[11px] text-[#d6cfe6] hover:text-white"
+                  aria-label="Réduire de 5 BPM"
+                >
+                  -5
+                </button>
+                <input
+                  type="range"
+                  min={30}
+                  max={240}
+                  step={1}
+                  value={targetBpm}
+                  onChange={(e) => handleTargetBpmChange(Number(e.target.value))}
+                  className="hidden sm:block w-28 cursor-pointer accent-[#663399]"
+                  aria-label="Tempo en battements par minute"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleTargetBpmChange(Math.min(240, targetBpm + 5))}
+                  className="rounded border border-[#2b253d] bg-[#1e1a2b] px-2 py-1 font-mono text-[11px] text-[#d6cfe6] hover:text-white"
+                  aria-label="Augmenter de 5 BPM"
+                >
+                  +5
+                </button>
+                <span className="w-16 text-right font-mono font-semibold text-white tabular-nums">
+                  {targetBpm} BPM
+                </span>
+              </div>
+            </div>
           </div>
-
-          <div className="flex items-center gap-4">
-            <label className="hidden sm:flex items-center gap-2 text-xs text-[#a39bb8]">
-              <span>Tempo</span>
-              <input
-                type="range"
-                min={30}
-                max={240}
-                step={1}
-                value={targetBpm}
-                onChange={(e) => handleTargetBpmChange(Number(e.target.value))}
-                className="w-32 cursor-pointer accent-[#663399]"
-                aria-label="Tempo en battements par minute"
-              />
-              <span className="w-16 font-mono text-white tabular-nums">
-                {targetBpm} BPM
-              </span>
-            </label>
-          </div>
-        </div>
-      </footer>
+        </footer>
+      )}
 
       {/* Songsterr HAR Traffic Capture & Converter Modal */}
       <SongsterrHarModal
@@ -1969,19 +2638,12 @@ export default function App() {
           }}
         />
       )}
-
-      {/* GitHub Public Repository Explorer Modal */}
-      <GitHubRepoModal
-        open={githubModalOpen}
-        onClose={() => setGithubModalOpen(false)}
-        onLoadScoreFromGitHub={async (fileName, bytes, sourceLabel) => {
-          await loadScoreFromBytes(fileName, bytes, sourceLabel, { source: 'github' });
-          setActiveView('practice');
-        }}
-        onBatchImportFromGitHub={async (items) => {
-          const count = await batchImportEntries(items, 'github');
-          setNotice(`${count} partition(s) GitHub importée(s) dans votre bibliothèque.`);
-          return count;
+      {/* Gallu Tool Presentation Modal */}
+      <GalluTourModal
+        open={tourOpen}
+        onClose={() => setTourOpen(false)}
+        onNavigate={(view) => {
+          setActiveView(view);
         }}
       />
     </div>

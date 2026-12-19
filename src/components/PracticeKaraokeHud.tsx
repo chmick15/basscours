@@ -203,18 +203,11 @@ export function PracticeKaraokeHud({
 
   const frets = useMemo(() => Array.from({ length: maxFret + 1 }, (_, i) => i), [maxFret]);
 
-  const bpmPresets = useMemo(() => {
-    const safeBase = Math.max(40, Math.round(baseTempoBpm));
-    const slow = Math.max(35, Math.round(safeBase * 0.65));
-    const medium = Math.max(45, Math.round(safeBase * 0.85));
-    return [slow, medium, safeBase];
-  }, [baseTempoBpm]);
-
   const pulseCount = Math.max(1, Math.min(12, snapshot.beatsPerBar || 4));
   const primaryNote = currentNotes[0] ?? null;
   const primaryNoteInfo = primaryNote ? midiToNoteInfo(primaryNote.realValue) : null;
   const primaryFingering =
-    primaryNote && Number.isFinite(primaryNote.fret)
+    !isGuitar && primaryNote && Number.isFinite(primaryNote.fret)
       ? computeBassFingering(primaryNote.fret, currentBeat)
       : null;
 
@@ -396,44 +389,8 @@ export function PracticeKaraokeHud({
           </div>
         </div>
 
-        {/* Zone C: Outils d'entraînement en BPM & Métronome personnalisable */}
+        {/* Zone C: Outils d'entraînement (le BPM unique vit dans la barre de lecture) */}
         <div className="flex flex-wrap items-center justify-between gap-2 lg:col-span-4 lg:justify-end">
-          <div className="flex items-center gap-1 rounded-lg border border-[#2b253d] bg-[#0d0b12]/70 p-1">
-            <button
-              type="button"
-              onClick={() => onTargetBpmChange(Math.max(30, targetBpm - 5))}
-              className="rounded-md px-2 py-1.5 font-mono text-xs font-semibold text-[#a39bb8] hover:bg-[#1e1a2b] hover:text-white"
-              title="Réduire de 5 BPM"
-              aria-label="Diminuer de 5 BPM"
-            >
-              -5
-            </button>
-            {bpmPresets.map((bpmVal) => (
-              <button
-                key={bpmVal}
-                type="button"
-                onClick={() => onTargetBpmChange(bpmVal)}
-                className={`rounded-md px-2 py-1.5 font-mono text-xs font-semibold tabular-nums transition-colors whitespace-nowrap shrink-0 ${
-                  targetBpm === bpmVal
-                    ? 'bg-[#663399] text-white'
-                    : 'text-[#a39bb8] hover:bg-[#1e1a2b] hover:text-white'
-                }`}
-                title={`Régler le tempo à ${bpmVal} BPM`}
-              >
-                {bpmVal} BPM
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => onTargetBpmChange(Math.min(240, targetBpm + 5))}
-              className="rounded-md px-2 py-1.5 font-mono text-xs font-semibold text-[#a39bb8] hover:bg-[#1e1a2b] hover:text-white"
-              title="Augmenter de 5 BPM"
-              aria-label="Augmenter de 5 BPM"
-            >
-              +5
-            </button>
-          </div>
-
           <div className="flex flex-wrap items-center gap-1.5">
             <div className="inline-flex items-center overflow-hidden rounded-lg border border-[#2b253d]">
               <button
@@ -825,7 +782,9 @@ export function PracticeKaraokeHud({
                         ? midiToNoteInfo(upcomingNote.realValue).intl
                         : null;
 
-                      const fingerHint = activeNote
+                      const fingerHint = isGuitar
+                        ? null
+                        : activeNote
                         ? computeBassFingering(fret, currentBeat)
                         : upcomingNote
                         ? computeBassFingering(fret, nextPlayableBeat)
@@ -868,7 +827,7 @@ export function PracticeKaraokeHud({
                             />
                           )}
 
-                          {activeNote && fingerHint && (
+                          {activeNote && (
                             <span
                               className={`z-10 flex h-5 min-w-[28px] items-center justify-center rounded-full px-1 font-mono text-[11px] font-bold text-white ring-2 ${
                                 liveMatchStatus === 'match'
@@ -877,18 +836,22 @@ export function PracticeKaraokeHud({
                               }`}
                             >
                               {noteName}
-                              <span className="ml-0.5 text-[9px] font-semibold text-[#e3d1f7]">
-                                {fingerHint.shortLabel}
-                              </span>
+                              {fingerHint && (
+                                <span className="ml-0.5 text-[9px] font-semibold text-[#e3d1f7]">
+                                  {fingerHint.shortLabel}
+                                </span>
+                              )}
                             </span>
                           )}
 
-                          {upcomingNote && fingerHint && (
+                          {upcomingNote && (
                             <span className="z-10 flex h-5 min-w-[26px] items-center justify-center rounded-full border-2 border-amber-400/90 bg-[#0d0b12] px-1 font-mono text-[10px] font-semibold text-amber-300">
                               {noteName}
-                              <span className="ml-0.5 text-[9px] text-amber-200/80">
-                                {fingerHint.shortLabel}
-                              </span>
+                              {fingerHint && (
+                                <span className="ml-0.5 text-[9px] text-amber-200/80">
+                                  {fingerHint.shortLabel}
+                                </span>
+                              )}
                             </span>
                           )}
                         </button>
@@ -902,7 +865,7 @@ export function PracticeKaraokeHud({
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[#252036] pt-1.5 text-[11px] text-[#8f86a8]">
               <span>
                 {isGuitar
-                  ? 'Manche Guitare · Doigtés main gauche : 0 Vide · 1 Index · 2 Majeur · 3 Annulaire · 4 Auriculaire'
+                  ? 'Manche Guitare · Positions et notes exactes (doigtés non imposés pour les accords)'
                   : 'Manche Basse · Doigtés main gauche : 0 Vide · 1 Index · 2 Majeur · 3 Annulaire · 4 Auriculaire'}
               </span>
               <span className="text-[#a39bb8]">

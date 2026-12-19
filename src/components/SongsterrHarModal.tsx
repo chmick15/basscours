@@ -25,6 +25,7 @@ import {
   ParsedHarSongCandidate,
   parseSongsterrHar,
 } from '../lib/songsterrHarParser';
+import { COURSE_HAR_PACK_PATH } from '../features/pedagogy/courseModel';
 
 interface SongsterrHarModalProps {
   open: boolean;
@@ -144,16 +145,16 @@ export function SongsterrHarModal({
     }
   }
 
-  async function handleTestCreepHar() {
+  async function handleLoadCourseHarPack() {
     setBusy(true);
     setError('');
     try {
-      const res = await fetch(`${import.meta.env.BASE_URL}assets/aistudio/har_creep_af8451c8.txt`);
+      const res = await fetch(`${import.meta.env.BASE_URL}${COURSE_HAR_PACK_PATH}`);
       if (!res.ok) {
-        throw new Error(`Impossible de charger le fichier HAR exemple (${res.status}).`);
+        throw new Error(`Impossible de charger le pack HAR du cours (${res.status}).`);
       }
       const text = await res.text();
-      await processHarText(text, 'har_creep.txt');
+      await processHarText(text, 'musique_cours.har');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -408,11 +409,11 @@ export function SongsterrHarModal({
                   <button
                     type="button"
                     disabled={busy}
-                    onClick={() => void handleTestCreepHar()}
-                    className="inline-flex items-center gap-2 rounded-lg border border-[#2b253d] bg-[#1e1a2b] px-4 py-2 text-xs font-medium text-[#ede9f5] hover:bg-[#2b253d] whitespace-nowrap shrink-0"
+                    onClick={() => void handleLoadCourseHarPack()}
+                    className="inline-flex items-center gap-2 rounded-lg border border-[#2b253d] bg-[#1e1a2b] px-4 py-2 text-xs font-medium text-[#ede9f5] hover:bg-[#2b253d] disabled:opacity-50 whitespace-nowrap shrink-0"
                   >
                     <Sparkles className="h-3.5 w-3.5 text-amber-300" />
-                    Tester avec har_creep.txt
+                    {busy ? 'Chargement…' : 'Charger les 10 morceaux du cours'}
                   </button>
                   <input
                     ref={fileInputRef}

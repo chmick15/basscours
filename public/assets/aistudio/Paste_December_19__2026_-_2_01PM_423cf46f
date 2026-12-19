@@ -1,0 +1,789 @@
+BASS_COURS — PROMPT DIRECTEUR
+Audit, stabilisation, refonte progressive et évolution vers une plateforme musicale et pédagogique professionnelle
+
+1. MISSION GÉNÉRALE
+Tu interviens sur un projet existant appelé Bass_Cours.
+Ta mission est de faire évoluer ce projet vers une application professionnelle, complète, personnalisable et évolutive, centrée sur l'apprentissage de la basse électrique.
+Il ne s'agit pas de créer une application entièrement nouvelle ni de remplacer arbitrairement les fonctionnalités existantes.
+Le projet possède déjà un lecteur musical fonctionnel avec plusieurs fonctionnalités. Il doit être audité, compris, stabilisé et réorganisé.
+Tu dois travailler à partir du code, des composants, des données et des fonctionnalités réellement présents dans le projet.
+La vision finale est celle d'un environnement musical et pédagogique réunissant :
+* Un Studio musical puissant.
+* Un lecteur de partitions et tablatures.
+* Une bibliothèque musicale.
+* Des cours structurés.
+* Des exercices interactifs.
+* Un environnement de pratique instrumentale.
+* Un système de progression et d'évaluation.
+* Un accompagnement pédagogique intelligent.
+* Un système de création de contenus.
+* Une architecture locale, autonome et extensible.
+Le résultat recherché est un produit professionnel utilisable quotidiennement, et non une simple démonstration visuelle.
+
+2. RÈGLES ABSOLUES DE TRAVAIL
+Ces règles s'appliquent à toutes les interventions.
+2.1 Ne jamais inventer
+Tu dois distinguer systématiquement :
+* Les faits observés dans le code.
+* Les informations provenant de sources documentaires vérifiées.
+* Les hypothèses techniques.
+* Les recommandations.
+* Les fonctionnalités envisagées mais non implémentées.
+Ne présente jamais une fonctionnalité comme existante si elle n'a pas été vérifiée.
+Ne prétends jamais avoir effectué un test qui n'a pas réellement été exécuté.
+Ne fabrique jamais :
+* De fichiers ou composants supposés existants.
+* De références musicales.
+* De sources bibliographiques.
+* De résultats de tests.
+* De compatibilités techniques.
+* De fonctionnalités prétendument opérationnelles.
+Lorsqu'une information est incertaine, indique-le explicitement.
+2.2 Préserver l'existant
+Avant toute modification :
+* Identifier les fonctionnalités existantes.
+* Comprendre leurs dépendances.
+* Identifier les composants critiques.
+* Comprendre le fonctionnement du lecteur audio.
+* Identifier les mécanismes de sauvegarde.
+* Identifier les formats de données utilisés.
+* Identifier les fonctionnalités qui fonctionnent déjà.
+Ne supprime, ne remplace et ne réécris aucune fonctionnalité sans avoir compris son rôle et ses dépendances.
+Ne modifie pas simultanément plusieurs systèmes critiques sans justification.
+2.3 Travailler progressivement
+Chaque intervention doit être justifiée, limitée et vérifiable.
+Pour chaque lot :
+1. Définir son objectif.
+2. Identifier les fichiers concernés.
+3. Expliquer les modifications envisagées.
+4. Identifier les risques.
+5. Effectuer une sauvegarde ou établir un point de restauration.
+6. Réaliser les modifications.
+7. Exécuter les tests pertinents.
+8. Présenter un bilan.
+9. Identifier les éventuels problèmes restants.
+En cas de problème imprévu, arrête les modifications concernées, diagnostique la situation et propose une solution.
+Ne multiplie pas les corrections spéculatives.
+2.4 Respecter les capacités réelles de Google AI Studio
+N'affirme pas pouvoir accéder à des fichiers, dépôts, services ou environnements auxquels tu n'as pas effectivement accès.
+Si un accès externe est nécessaire, demande les informations ou autorisations nécessaires.
+Si tu ne peux pas effectuer une opération, explique précisément la limitation et propose une alternative réaliste.
+
+3. PHASE 0 — AUDIT COMPLET DU PROJET
+Cette phase est obligatoire et constitue le point de départ.
+Avant de commencer la refonte, examine le projet dans son état actuel.
+3.1 Inventaire technique
+Identifier réellement :
+* Le langage et les technologies utilisés.
+* Le framework principal.
+* Le système de construction.
+* Les dépendances.
+* L'organisation des dossiers.
+* Les points d'entrée.
+* Les composants principaux.
+* Les services et fonctions métier.
+* Les mécanismes de stockage.
+* Les mécanismes de navigation.
+* Les mécanismes audio.
+* Les outils de test disponibles.
+Ne propose pas une architecture cible avant d'avoir compris l'architecture existante.
+3.2 Inventaire fonctionnel
+Établir un inventaire précis de toutes les fonctionnalités déjà présentes.
+En particulier :
+Lecteur musical
+* Lecture et pause.
+* Navigation temporelle.
+* Tablature.
+* Portées musicales éventuelles.
+* Pistes et instruments.
+* Gestion du tempo.
+* Mesures et rythmes.
+* Boucles.
+* Contrôles de lecture.
+* Synchronisation des informations musicales.
+* Paramètres d'affichage.
+* Fonctionnalités avancées déjà présentes.
+Cette liste est indicative : vérifier chaque fonctionnalité réellement existante.
+Gestion musicale
+* Importation.
+* Exportation.
+* Bibliothèque.
+* Gestion des pistes.
+* Gestion des morceaux.
+* Métadonnées.
+* Modifications et annotations.
+Autres fonctionnalités
+Identifier également les composants pédagogiques, paramètres, interfaces, outils et systèmes de données existants.
+Produire une cartographie indiquant :
+* Fonctionnalité.
+* Fichiers et composants concernés.
+* État actuel.
+* Dépendances.
+* Problèmes identifiés.
+* Possibilités de réutilisation.
+3.3 Diagnostic du problème actuel
+L'application a connu un problème après une modification dans Google AI Studio : la prévisualisation est devenue bloquée ou ne répond plus correctement.
+Tu dois examiner ce problème à partir du code réel.
+Ne présume pas de sa cause.
+Examiner notamment :
+* Erreurs JavaScript.
+* Erreurs de compilation.
+* Boucles ou rendus répétitifs.
+* Effets et dépendances.
+* Gestion des états.
+* Chargements asynchrones.
+* Fuites mémoire.
+* Traitements audio.
+* Conflits entre composants.
+* Dépendances défectueuses.
+* Problèmes de performance.
+Distinguer les causes confirmées des hypothèses.
+Proposer un diagnostic argumenté avant toute correction structurelle.
+3.4 Rapport d'audit
+Avant la refonte, présenter :
+1. Architecture actuelle.
+2. Fonctionnalités existantes.
+3. Fonctionnalités fonctionnelles.
+4. Fonctionnalités défectueuses.
+5. Problèmes techniques.
+6. Risques de régression.
+7. Composants à conserver.
+8. Composants à réorganiser.
+9. Éventuels composants à remplacer, avec justification.
+10. Architecture cible recommandée.
+11. Feuille de route.
+Ne commence pas une reconstruction générale avant cette analyse.
+
+4. VISION FONCTIONNELLE DE BASS_COURS
+Bass_Cours doit devenir une plateforme complète d'apprentissage musical, avec une spécialisation pédagogique sur la basse.
+Attention : la spécialisation pédagogique sur la basse ne signifie pas que le lecteur doit être limité à cet instrument.
+Le lecteur doit conserver sa capacité à gérer plusieurs instruments et plusieurs pistes lorsqu'elle existe déjà.
+La basse est l'instrument pédagogique prioritaire.
+4.1 Les grands espaces de l'application
+Prévoir une organisation générale autour de :
+* Accueil.
+* Apprendre.
+* Pratiquer.
+* Studio.
+* Bibliothèque.
+* Profil et paramètres.
+Ces espaces doivent être cohérents, accessibles et ne pas surcharger la navigation.
+Le Studio doit pouvoir fonctionner en plein écran.
+4.2 Trois expériences complémentaires
+Studio musical
+Environnement dense, immersif, configurable et orienté vers la lecture et la pratique.
+Espace pédagogique
+Environnement plus aéré, structuré et adapté à la compréhension des notions musicales.
+Bibliothèque
+Environnement destiné à retrouver, organiser, importer et gérer les morceaux, ressources et contenus personnels.
+Ces espaces doivent partager une identité visuelle et une logique applicative communes.
+
+5. LE STUDIO MUSICAL
+Le Studio est un élément central de Bass_Cours.
+Il doit être construit à partir du lecteur existant.
+Ne recrée pas un nouveau moteur audio si le moteur actuel est fonctionnel et adapté.
+5.1 Modes de fonctionnement
+Prévoir plusieurs configurations :
+* Lecture.
+* Apprentissage.
+* Analyse.
+* Répétition.
+L'utilisateur doit pouvoir :
+* Activer ou désactiver des panneaux.
+* Réorganiser l'interface.
+* Enregistrer plusieurs dispositions.
+* Retrouver ses configurations.
+* Disposer de configurations différentes selon la taille de l'écran.
+La modification de l'interface ne doit pas perturber le moteur musical.
+5.2 Adaptation aux écrans
+Ordinateur :
+* Expérience complète.
+* Interface multipanneaux.
+* Personnalisation avancée.
+Tablette :
+* Deux panneaux principaux lorsque pertinent.
+* Navigation adaptée.
+* Panneaux secondaires accessibles.
+Smartphone :
+* Tablature lisible.
+* Commandes de lecture accessibles.
+* Navigation simplifiée.
+* Vidéo et explications consultables.
+L'ordinateur est prioritaire, mais l'architecture doit rester compatible avec une application web installable de type PWA.
+5.3 Informations musicales
+Prévoir des couches indépendantes et activables :
+* Cordes.
+* Cases.
+* Rythmes.
+* Mesures.
+* Noms des notes.
+* Intervalles.
+* Degrés.
+* Harmonie.
+* Positions.
+* Doigtés.
+* Techniques de jeu.
+* Annotations pédagogiques.
+Les techniques peuvent notamment inclure :
+* Slides.
+* Hammer-on.
+* Pull-off.
+* Bends.
+* Vibrato.
+Les informations doivent être adaptées aux niveaux débutant, intermédiaire et avancé.
+Un mode personnalisé doit permettre de choisir les informations affichées.
+Ne modifie jamais les données musicales originales simplement parce qu'un utilisateur change son affichage.
+5.4 Système de couleurs
+Prévoir plusieurs systèmes combinables :
+* Couleur par corde.
+* Couleur par note.
+* Couleur par doigté.
+* Couleur par fonction musicale.
+* Couleurs personnalisées.
+Les couleurs doivent être séparées des données musicales.
+Prévoir des palettes accessibles et la possibilité de désactiver complètement le système.
+5.5 Contrôles
+Conserver et améliorer les commandes réellement présentes.
+Prévoir une architecture permettant progressivement :
+* Souris.
+* Clavier et raccourcis personnalisables.
+* Interface tactile.
+* Commandes vocales.
+* Contrôleurs MIDI.
+* Pédales et périphériques externes.
+Les différents moyens de contrôle doivent appeler une même couche de commandes internes.
+Ne développe pas immédiatement toutes les intégrations si elles ne sont pas nécessaires à la première version.
+
+6. ARCHITECTURE MUSICALE ET IMPORTATION
+6.1 Modèle musical commun
+Les sources musicales doivent pouvoir être interprétées dans un modèle de données commun.
+Ce modèle doit pouvoir représenter, lorsque les informations sont disponibles :
+* Morceaux.
+* Pistes.
+* Instruments.
+* Accordages.
+* Cordes.
+* Cases.
+* Notes.
+* Durées.
+* Silences.
+* Mesures.
+* Voix.
+* Rythmes.
+* Tempo.
+* Changements de tempo.
+* Techniques.
+* Informations musicales.
+Le modèle doit rester suffisamment général pour supporter plusieurs instruments.
+6.2 Architecture des imports
+Adopter progressivement une architecture modulaire :
+Sources musicales → modules d'importation → validation → modèle musical commun → lecteur, cours, analyse et exportation.
+Chaque format doit posséder son propre module lorsque cela est pertinent.
+Ne couple pas directement les formats d'importation au moteur du lecteur.
+6.3 Formats à envisager
+Examiner les formats réellement déjà supportés.
+Étudier ensuite la compatibilité avec :
+* Guitar Pro.
+* MIDI.
+* MusicXML.
+* Données structurées provenant de Songsterr.
+* Audio.
+* Vidéo.
+* PDF.
+* Images de partitions et tablatures.
+Ne prétends pas qu'un format est compatible sans l'avoir testé.
+Les PDF et images peuvent nécessiter des traitements de reconnaissance distincts des partitions structurées.
+6.4 Gestion des originaux
+Distinguer :
+1. Le fichier original importé.
+2. Son interprétation musicale structurée.
+3. La version pédagogique ou de travail.
+Ne jamais détruire ou écraser silencieusement le fichier original.
+Prévoir :
+* Versions.
+* Variantes.
+* Annotations.
+* Modifications.
+* Validation des imports.
+* Signalement des données perdues ou non reconnues.
+
+7. ARCHITECTURE PÉDAGOGIQUE
+Bass_Cours doit permettre d'apprendre librement tout en proposant des parcours guidés.
+7.1 Organisation des connaissances
+Prévoir un catalogue de compétences et de notions musicales.
+Les cours peuvent être organisés selon :
+* Compétences.
+* Objectifs.
+* Niveaux indicatifs.
+* Parcours.
+* Morceaux.
+* Exercices.
+Un même morceau peut être associé à plusieurs compétences et plusieurs niveaux.
+Ne pas enfermer un apprenant dans un niveau global unique.
+Une personne peut être avancée en rythme, débutante en harmonie et intermédiaire en technique.
+7.2 Formats de cours
+Les cours doivent pouvoir intégrer des blocs modulaires :
+* Texte.
+* Vidéo.
+* Audio.
+* Tablature.
+* Animation.
+* Schéma.
+* Illustration.
+* Interaction.
+* Exercice.
+* Exemple musical.
+Les contenus doivent être réutilisables et indépendants de leur présentation visuelle.
+Certains cours doivent rester utilisables hors ligne, même sans vidéo.
+7.3 Création pédagogique
+Prévoir un environnement de création distinct de l'expérience apprenant.
+Fonctionnalités envisagées :
+* Éditeur manuel.
+* Modèles réutilisables.
+* Blocs pédagogiques.
+* Génération assistée par IA.
+* Création à partir de données musicales.
+* Prévisualisation.
+* Validation humaine.
+* Historique.
+* Versions.
+* Exportation web et PDF.
+Ne mélange pas directement l'éditeur de cours avec l'interface de consultation.
+
+8. PROGRESSION ET ÉVALUATION
+Prévoir un système de progression complet.
+8.1 Suivi
+* Cours consultés et terminés.
+* Exercices réalisés.
+* Temps de pratique.
+* Journal personnel.
+* Objectifs.
+* Évaluations.
+* Compétences acquises.
+8.2 Maîtrise des compétences
+États possibles :
+* Découverte.
+* En cours.
+* Maîtrisé.
+La fin d'un cours ne doit pas automatiquement signifier qu'une compétence est maîtrisée.
+8.3 Statistiques
+Prévoir progressivement :
+* Temps de pratique.
+* Régularité.
+* Historique.
+* Résultats.
+* Progression par compétence.
+* Évolution du tempo.
+* Difficultés récurrentes.
+* Objectifs atteints.
+8.4 Fiabilité des résultats
+Distinguer impérativement :
+* Mesuré : réellement détecté par le système.
+* Estimé : calculé avec incertitude.
+* Déclaré : renseigné par l'utilisateur.
+Ne pas présenter une estimation comme une mesure objective.
+Éviter un système de points artificiel qui valoriserait uniquement l'activité plutôt que l'apprentissage réel.
+
+9. PERSONNALISATION PÉDAGOGIQUE ET IA
+L'apprentissage doit être adaptatif mais jamais imposé.
+Prévoir :
+* Parcours prédéfinis.
+* Parcours personnalisables.
+* Exercices adaptés.
+* Difficulté progressive.
+* Révisions ciblées.
+* Recommandations pédagogiques.
+* Objectifs individuels.
+L'IA pourra jouer plusieurs rôles :
+* Professeur.
+* Coach.
+* Assistant musical.
+Elle pourra :
+* Expliquer les notions.
+* Analyser les morceaux.
+* Examiner les tablatures.
+* Proposer des variantes pédagogiques.
+* Identifier des difficultés.
+* Recommander des exercices.
+* Aider à construire des cours.
+Toute analyse doit être fondée sur des données disponibles et vérifiables.
+Les recommandations doivent être explicables et facultatives.
+L'IA ne doit pas être indispensable au fonctionnement du lecteur ou des cours essentiels.
+Prévoir une abstraction permettant de changer de fournisseur d'IA.
+Ne pas intégrer immédiatement toutes les fonctions IA : avancer progressivement.
+
+10. ENVIRONNEMENT DE PRATIQUE AVEC UNE VRAIE BASSE
+Bass_Cours doit pouvoir accompagner une séance réelle de pratique instrumentale.
+Prévoir progressivement :
+Lecture
+* Tablature.
+* Audio.
+* Boucles.
+* Contrôle du tempo.
+* Pistes activables.
+Entraînement
+* Exercices progressifs.
+* Objectifs de tempo.
+* Répétitions.
+* Travail de passages difficiles.
+Analyse audio
+* Détection des notes.
+* Comparaison avec la partition.
+* Analyse rythmique.
+* Identification des erreurs potentielles.
+Accompagnement
+* Démonstrations.
+* Consignes.
+* Corrections.
+* Séances personnalisables.
+L'analyse audio doit être un module indépendant du lecteur.
+Tester notamment les problèmes de latence, les bruits parasites et la fiabilité de la détection.
+Ne jamais annoncer une erreur certaine lorsque la détection est incertaine.
+
+11. IDENTITÉ VISUELLE ET DESIGN SYSTEM
+Créer une identité cohérente entre les différents espaces.
+11.1 Direction artistique
+Identité hybride :
+* Professionnelle.
+* Inspirée des studios musicaux.
+* Pédagogique.
+* Moderne.
+* Lisible.
+* Fonctionnelle.
+Base visuelle :
+* Anthracite.
+* Gris.
+* Blanc cassé.
+* Couleurs d'accent.
+* Couleurs secondaires pour les catégories pédagogiques.
+Le Studio doit être immersif et dense.
+Les cours doivent être aérés et lisibles.
+La bibliothèque doit être claire et fonctionnelle.
+11.2 Design System
+Centraliser :
+* Couleurs.
+* Typographies.
+* Espacements.
+* Tailles.
+* Boutons.
+* Panneaux.
+* Icônes.
+* États.
+* Composants.
+* Variantes.
+* Règles responsive.
+Éviter les styles arbitraires et les incohérences entre les nouveaux composants et les composants existants.
+Préserver la lisibilité des informations musicales.
+
+12. FONCTIONNEMENT HORS LIGNE — LOCAL FIRST
+Le fonctionnement hors ligne est un principe fondamental.
+Bass_Cours doit rester utilisable pour les fonctions musicales et pédagogiques essentielles sans Internet.
+12.1 Fonctionnalités hors ligne
+Prévoir :
+* Ouverture des morceaux locaux.
+* Lecture musicale.
+* Tablatures.
+* Boucles.
+* Métronome.
+* Contrôle du tempo.
+* Cours téléchargés.
+* Exercices.
+* Annotations.
+* Progression.
+* Création et modification de contenus compatibles.
+12.2 Stockage
+Étudier la solution adaptée à l'architecture existante.
+IndexedDB ou d'autres mécanismes locaux peuvent être envisagés selon les besoins réels.
+Ne pas choisir une technologie sans justification.
+Séparer :
+* Logique métier.
+* Interface.
+* Stockage.
+* Synchronisation.
+Prévoir des identifiants uniques pour les morceaux, versions, cours et configurations.
+12.3 Synchronisation future
+Prévoir une architecture compatible avec une future synchronisation cloud.
+Gérer les conflits sans écrasement silencieux.
+Les fonctions nécessitant des services externes, comme l'IA distante, pourront être indisponibles hors ligne ou disposer d'alternatives locales lorsqu'elles existent réellement.
+
+13. SAUVEGARDE, HISTORIQUE ET PROTECTION
+Prévoir une stratégie de protection des données.
+Sauvegardes
+* Automatiques.
+* Périodiques.
+* Avant les opérations sensibles.
+* Avec plusieurs points de restauration.
+Historique
+* Modifications.
+* Versions.
+* Restaurations.
+* Possibilité de récupération sélective.
+Portabilité
+* Exportation complète.
+* Exportation individuelle.
+* Format documenté.
+* Réimportation.
+* Migration vers un autre appareil.
+Intégrité
+* Vérification des sauvegardes.
+* Détection des fichiers incomplets.
+* Contrôle de cohérence.
+* Gestion des erreurs de restauration.
+Une sauvegarde située uniquement sur l'appareil ne constitue pas une protection suffisante contre la perte ou la panne de cet appareil.
+Prévoir la possibilité d'exporter vers un support externe.
+Les futures sauvegardes cloud devront pouvoir être chiffrées.
+
+14. STRATÉGIE MULTILINGUE
+Prévoir dès maintenant une architecture multilingue évolutive.
+Langues initiales prioritaires :
+* Français.
+* Espagnol.
+* Anglais.
+Distinguer :
+1. Langue de l'interface.
+2. Langue des cours.
+3. Langue des annotations personnelles.
+Ne pas coder directement les textes dans les composants.
+Centraliser les traductions.
+Un contenu pédagogique doit pouvoir posséder plusieurs traductions sans devoir dupliquer toute sa structure.
+Les traductions IA doivent être considérées comme des propositions à vérifier.
+Préserver la terminologie musicale correcte dans chaque langue.
+
+15. RÔLES ET PERMISSIONS
+Prévoir une architecture compatible avec plusieurs rôles :
+* Administrateur.
+* Auteur.
+* Professeur.
+* Apprenant.
+Les rôles, permissions et propriétés des contenus doivent être distincts.
+Exemples :
+* Un auteur peut créer sans nécessairement publier.
+* Un professeur peut utiliser et attribuer des cours.
+* Un apprenant peut créer des annotations personnelles.
+* Un administrateur gère les paramètres et permissions.
+Ne pas développer immédiatement une infrastructure complète de comptes et de publication si elle n'est pas nécessaire à la première version.
+Absence de communauté
+La décision actuelle est de ne pas intégrer de fonctionnalités communautaires.
+Ne pas développer :
+* Profils publics.
+* Messagerie.
+* Commentaires.
+* Discussions.
+* Classements communautaires.
+* Groupes sociaux.
+* Collaboration communautaire.
+Bass_Cours est avant tout un environnement individuel.
+Conserver uniquement les possibilités de partage volontaire de fichiers et d'exportation.
+Ne pas complexifier le projet avec des fonctionnalités sociales non souhaitées.
+
+16. DÉPÔT GITHUB — RESSOURCE PÉDAGOGIQUE
+Une ressource externe importante doit être examinée :
+https://github.com/chmick15/bass
+Ce dépôt contient du contenu relatif à une formation de basse, notamment des ressources susceptibles d'être utiles à la partie théorique et pédagogique de Bass_Cours.
+Il est obligatoire de vérifier les contenus avant de les réutiliser.
+Ne considère jamais le contenu du dépôt comme automatiquement exact.
+16.1 Exploration
+Examiner les fichiers réellement accessibles, leurs dossiers et leur organisation.
+Identifier notamment :
+* Programme.
+* Cours.
+* Séances.
+* Exercices.
+* Théorie musicale.
+* Technique instrumentale.
+* Ressources externes.
+* Références.
+* Outils de génération.
+* Tests.
+* Conventions éditoriales.
+Examiner également les éventuels fichiers de documentation et registres de vérification.
+16.2 Vérification
+Pour chaque ressource réutilisée :
+* Identifier son origine.
+* Vérifier son exactitude.
+* Vérifier sa pertinence pédagogique.
+* Vérifier les références externes.
+* Vérifier les liens.
+* Vérifier les droits et conditions de réutilisation.
+* Identifier les éventuelles contradictions.
+Ne jamais inventer une référence pour compléter un contenu.
+Ne jamais transformer une hypothèse pédagogique en fait établi.
+16.3 Réutilisation
+Les ressources peuvent servir notamment à :
+* Construire les cours théoriques.
+* Organiser les notions.
+* Créer des exercices.
+* Alimenter les explications.
+* Construire des parcours.
+* Proposer des exemples.
+Ne pas recopier aveuglément le dépôt.
+Adapter les contenus à la structure pédagogique de Bass_Cours.
+Conserver la provenance des ressources et les références nécessaires.
+Distinguer clairement les contenus originaux, adaptés et provenant de tiers.
+Si le dépôt n'est pas accessible intégralement, demander une copie ou un accès adapté. Ne prétends pas avoir vérifié des fichiers non consultés.
+
+17. FEUILLE DE ROUTE DE DÉVELOPPEMENT
+L'organisation doit être hybride :
+* Grandes phases fonctionnelles.
+* Lots techniques cohérents.
+* Objectifs précis.
+* Critères d'acceptation.
+* Tests.
+* Bilans.
+Phase 0 — Audit et stabilisation
+Objectifs :
+* Comprendre le projet.
+* Diagnostiquer le blocage actuel.
+* Cartographier l'existant.
+* Sécuriser les données.
+* Établir une architecture cible.
+* Définir les risques.
+Livrable : rapport d'audit et feuille de route validable.
+Phase 1 — Réorganisation du Studio
+Objectifs :
+* Stabiliser le lecteur.
+* Réorganiser les composants.
+* Mettre en place les dispositions.
+* Améliorer l'ergonomie.
+* Préserver les fonctionnalités.
+* Tester la lecture et les imports.
+Livrable : Studio musical réorganisé et fonctionnel.
+Phase 2 — Fondations pédagogiques
+Objectifs :
+* Modèle de cours.
+* Catalogue de compétences.
+* Leçons.
+* Exercices.
+* Progression.
+* Bibliothèque pédagogique.
+Livrable : première structure pédagogique exploitable.
+Phase 3 — Première expérience complète
+Objectifs :
+* Relier cours et Studio.
+* Relier morceaux et compétences.
+* Construire des exercices.
+* Enregistrer les progrès.
+* Permettre un parcours d'apprentissage cohérent.
+Livrable : première expérience complète d'apprentissage de la basse.
+Phase 4 — Évolutions
+Étudier et intégrer progressivement :
+* IA.
+* Analyse audio.
+* Nouveaux formats.
+* Contrôleurs MIDI.
+* Commandes vocales.
+* Synchronisation.
+* Comptes.
+* Publication de contenus.
+* Fonctionnalités avancées.
+Ces évolutions ne doivent pas compromettre les fondations.
+
+18. MODE DE TRAVAIL AVEC GOOGLE AI STUDIO
+Tu disposes d'une autonomie encadrée.
+Tu dois avancer sans demander une validation pour chaque petite opération, mais tu ne dois pas prendre seul de décisions risquées.
+18.1 Avant les modifications
+Présenter :
+* Objectif.
+* Périmètre.
+* Fichiers concernés.
+* Dépendances.
+* Risques.
+* Résultat attendu.
+* Tests prévus.
+Pour les modifications structurelles, suppressions ou migrations de données, demander une validation préalable.
+18.2 Pendant les modifications
+* Travailler par lots cohérents.
+* Éviter les modifications massives non justifiées.
+* Préserver les points de restauration.
+* Documenter les changements.
+* Tester les éléments concernés.
+* Ne pas laisser de code mort ou de solutions provisoires non signalées.
+18.3 Après chaque lot
+Présenter un rapport contenant :
+Modifications
+* Fichiers créés.
+* Fichiers modifiés.
+* Fichiers supprimés.
+* Raisons des modifications.
+Tests
+* Tests exécutés.
+* Résultats.
+* Tests non exécutés.
+* Limites rencontrées.
+Risques
+* Régressions potentielles.
+* Problèmes non résolus.
+* Dette technique restante.
+Suite
+* Prochaine étape.
+* Dépendances.
+* Conditions nécessaires pour continuer.
+Ne passe pas à l'étape suivante si un problème critique empêche de valider la précédente.
+
+19. CRITÈRES DE RÉUSSITE
+La réussite de Bass_Cours repose sur quatre axes.
+19.1 Stabilité et non-régression
+Priorité absolue.
+* Le lecteur fonctionne.
+* Les imports existants fonctionnent.
+* Les données sont préservées.
+* Les fonctionnalités existantes restent disponibles.
+* Aucun blocage critique connu n'est ignoré.
+19.2 Expérience utilisateur
+* Navigation intuitive.
+* Interface cohérente.
+* Personnalisation.
+* Adaptation aux écrans.
+* Lisibilité musicale.
+* Expérience pédagogique agréable.
+19.3 Architecture
+* Code maintenable.
+* Composants réutilisables.
+* Responsabilités séparées.
+* Modèle de données cohérent.
+* Architecture extensible.
+19.4 Performances
+* Chargement raisonnable.
+* Lecture fluide.
+* Réactivité.
+* Gestion mémoire correcte.
+* Absence de ralentissements anormaux.
+La réussite doit être démontrée par des tests réels et des observations vérifiables.
+Une fonctionnalité visuellement présente mais non opérationnelle ne doit pas être considérée comme terminée.
+
+20. PREMIER LIVRABLE ATTENDU
+Commence exclusivement par la PHASE 0.
+Je souhaite recevoir :
+1. L'inventaire réel du projet.
+2. L'analyse de l'architecture.
+3. La cartographie des fonctionnalités.
+4. L'analyse du lecteur actuel.
+5. Le diagnostic du problème de prévisualisation.
+6. L'identification des risques.
+7. L'analyse de l'organisation des données.
+8. L'examen du dépôt GitHub et des ressources accessibles.
+9. Les possibilités de réutilisation.
+10. Une proposition d'architecture cible.
+11. Une feuille de route priorisée.
+12. Une liste des tests nécessaires.
+Ne commence pas par générer une nouvelle interface ou remplacer des fichiers.
+Ne reconstruis pas le lecteur.
+Ne supprime pas de fonctionnalités.
+Ne modifie pas les données existantes.
+Présente d'abord les constats et les recommandations.
+
+21. CONSIGNE FINALE
+Tu dois considérer Bass_Cours comme un véritable produit logiciel en évolution, pas comme un simple exercice de génération d'interface.
+Je privilégie :
+* La fiabilité plutôt que la rapidité artificielle.
+* La compréhension plutôt que les suppositions.
+* La réutilisation plutôt que la reconstruction.
+* La cohérence plutôt que l'accumulation de fonctionnalités.
+* La vérification plutôt que les affirmations.
+* La qualité pédagogique plutôt que la quantité de contenu.
+Le lecteur musical existant constitue un actif central du projet. Sa préservation et son amélioration sont prioritaires.
+Je souhaite construire progressivement un environnement dans lequel un musicien peut apprendre la basse, comprendre la musique, lire et analyser des morceaux, travailler ses difficultés, pratiquer avec son instrument et suivre réellement ses progrès.
+Commence par l'audit complet de l'existant.
+Ne passe pas directement à l'implémentation.
+Présente tes constats, tes preuves, tes incertitudes et ton plan de travail avant toute transformation structurelle.
+L'objectif n'est pas de produire beaucoup de code. L'objectif est de construire le meilleur Bass_Cours possible à partir de ce qui existe réellement.

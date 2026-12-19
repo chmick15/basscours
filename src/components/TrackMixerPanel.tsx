@@ -21,7 +21,6 @@ interface TrackMixerPanelProps {
   onMasteringPresetChange: (preset: MasteringPreset) => void;
   onMasterVolumeChange: (volume: number) => void;
   onToggleTrackVisible: (trackIndex: number) => void;
-  onApplyPresetVisibility: (preset: 'bass' | 'guitar' | 'drums' | 'rhythm' | 'all') => void;
   onSelectFocusTrack: (trackIndex: number) => void;
   onUpdateTrackConfig: (trackIndex: number, patch: Partial<TrackAdaptationConfig>, reRenderScore: boolean) => void;
   onClose?: () => void;
@@ -37,7 +36,6 @@ export function TrackMixerPanel({
   onMasteringPresetChange,
   onMasterVolumeChange,
   onToggleTrackVisible,
-  onApplyPresetVisibility,
   onSelectFocusTrack,
   onUpdateTrackConfig,
   onClose,
@@ -66,45 +64,6 @@ export function TrackMixerPanel({
               </button>
             )}
           </div>
-        </div>
-
-        {/* Presets rapides par instrument */}
-        <div className="mt-3 grid grid-cols-5 gap-1 rounded-lg border border-[#2b253d] bg-[#0d0b12]/70 p-1">
-          <button
-            type="button"
-            onClick={() => onApplyPresetVisibility('bass')}
-            className="rounded-md px-1.5 py-1.5 text-[11px] font-medium text-[#b8b0cc] transition-colors hover:bg-[#663399] hover:text-white whitespace-nowrap"
-          >
-            Basse
-          </button>
-          <button
-            type="button"
-            onClick={() => onApplyPresetVisibility('guitar')}
-            className="rounded-md px-1.5 py-1.5 text-[11px] font-medium text-[#b8b0cc] transition-colors hover:bg-[#663399] hover:text-white whitespace-nowrap"
-          >
-            Guitare
-          </button>
-          <button
-            type="button"
-            onClick={() => onApplyPresetVisibility('drums')}
-            className="rounded-md px-1.5 py-1.5 text-[11px] font-medium text-[#b8b0cc] transition-colors hover:bg-[#663399] hover:text-white whitespace-nowrap"
-          >
-            Batterie
-          </button>
-          <button
-            type="button"
-            onClick={() => onApplyPresetVisibility('rhythm')}
-            className="rounded-md px-1.5 py-1.5 text-[11px] font-medium text-[#b8b0cc] transition-colors hover:bg-[#663399] hover:text-white whitespace-nowrap"
-          >
-            B + Batt
-          </button>
-          <button
-            type="button"
-            onClick={() => onApplyPresetVisibility('all')}
-            className="rounded-md px-1.5 py-1.5 text-[11px] font-medium text-[#b8b0cc] transition-colors hover:bg-[#663399] hover:text-white whitespace-nowrap"
-          >
-            Tout
-          </button>
         </div>
 
         {/* Mastering Studio Audio (EQ, compression, présence basse) */}
