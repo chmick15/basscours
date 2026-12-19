@@ -28,6 +28,10 @@ export interface LibrarySong {
   fileFormat: SongContentFormat;
   fileName: string;
   songsterrSongId?: number;
+  tags?: string[];
+  hasLyrics?: boolean;
+  youtubeVideos?: import('./songsterrJson').SongYoutubeVideo[];
+  selectedYoutubeVideoId?: string;
   contentHash?: string;
   /** Raw text (MusicXML, JSON, AlphaTex) or base64 for binary GP files */
   payload: string;

@@ -1,4 +1,10 @@
-import { SongsterrExportFile, SongsterrTrack, songsterrJsonToMusicXml } from './songsterrJson';
+import {
+  SongsterrExportFile,
+  SongsterrTrack,
+  songsterrJsonToMusicXml,
+  SongYoutubeVideo,
+  SongYoutubeVideoFeature,
+} from './songsterrJson';
 
 interface HarContent {
   text?: string;
@@ -24,16 +30,27 @@ interface HarLog {
   };
 }
 
+interface SongsterrMetaVideo {
+  id?: number;
+  status?: string;
+  feature?: string | null;
+  videoId?: string;
+}
+
 interface SongsterrMetaResponse {
   songId?: number;
   revisionId?: number;
   title?: string;
   artist?: string;
+  tags?: string[];
+  videos?: SongsterrMetaVideo[];
   tracks?: Array<{
     name?: string;
     instrument?: string;
     instrumentId?: number;
     tuning?: number[];
+    capo?: number;
+    twelveStringSound?: boolean;
     volume?: number;
     balance?: number;
   }>;
@@ -49,6 +66,10 @@ export interface ParsedHarSongCandidate {
   trackCount: number;
   measureCount: number;
   hasBassTrack: boolean;
+  hasLyrics: boolean;
+  tags: string[];
+  youtubeVideos: SongYoutubeVideo[];
+  suggestedStyle: string;
   bassTrackName?: string;
   bassTuning?: number[];
   sourceUrl?: string;
@@ -96,12 +117,33 @@ export function detectBassInfoFromTracks(tracks: SongsterrTrack[]): {
   bassTrackName?: string;
   bassTuning?: number[];
 } {
-  const bassTrack = tracks.find(
+  const candidates = tracks.filter(
     (t) =>
       (t.instrumentId !== undefined && t.instrumentId >= 32 && t.instrumentId <= 39) ||
       /bass|basse|stingray|contrabass/i.test(`${t.instrument ?? ''} ${t.name ?? ''}`)
   );
-  if (!bassTrack) return { hasBassTrack: false };
+  if (candidates.length === 0) return { hasBassTrack: false };
+  const noteCountOf = (t: SongsterrTrack) =>
+    (t.measures ?? []).reduce(
+      (acc, m) =>
+        acc +
+        (m.voices?.[0]?.beats ?? []).reduce(
+          (bAcc, b) =>
+            bAcc +
+            (b.notes ?? []).filter(
+              (n) => n && !n.rest && typeof n.fret === 'number'
+            ).length,
+          0
+        ),
+      0
+    );
+  const rank = (t: SongsterrTrack) => {
+    const isElectricBass =
+      t.instrumentId !== undefined && t.instrumentId >= 33 && t.instrumentId <= 37;
+    const is4Str = t.tuning?.length === 4;
+    return (isElectricBass ? 100000 : 0) + (is4Str ? 10000 : 0) + noteCountOf(t);
+  };
+  const bassTrack = [...candidates].sort((a, b) => rank(b) - rank(a))[0];
   return {
     hasBassTrack: true,
     bassTrackName: bassTrack.name || bassTrack.instrument,
@@ -114,6 +156,129 @@ export function formatTuningLabel(tuning?: number[]): string {
   const names = ['C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'];
   const notes = [...tuning].reverse().map((m) => names[((m % 12) + 12) % 12]);
   return `${tuning.length} cordes (${notes.join(' ')})`;
+}
+
+export function extractYoutubeVideosFromMeta(videos?: SongsterrMetaVideo[]): SongYoutubeVideo[] {
+  if (!Array.isArray(videos) || videos.length === 0) return [];
+
+  const featureOrder: Record<SongYoutubeVideoFeature, number> = {
+    official: 0,
+    backing: 1,
+    solo: 2,
+    alternative: 3,
+  };
+
+  const labelByFeature: Record<SongYoutubeVideoFeature, string> = {
+    official: 'Version originale',
+    backing: 'Backing / Play-along',
+    solo: 'Solo / Isolé',
+    alternative: 'Alternative / Live',
+  };
+
+  const seen = new Map<string, SongYoutubeVideo>();
+  for (const v of videos) {
+    if (!v || typeof v.videoId !== 'string') continue;
+    const vid = v.videoId.trim();
+    if (!/^[a-zA-Z0-9_-]{11}$/.test(vid)) continue;
+    if (v.status && v.status !== 'done') continue;
+
+    let feature: SongYoutubeVideoFeature = 'alternative';
+    if (v.feature === null || v.feature === undefined || v.feature === '') {
+      feature = 'official';
+    } else if (v.feature === 'backing') {
+      feature = 'backing';
+    } else if (v.feature === 'solo') {
+      feature = 'solo';
+    }
+
+    const existing = seen.get(vid);
+    if (!existing || featureOrder[feature] < featureOrder[existing.feature]) {
+      seen.set(vid, {
+        videoId: vid,
+        feature,
+        label: labelByFeature[feature],
+      });
+    }
+  }
+
+  const ordered = [...seen.values()].sort((a, b) => featureOrder[a.feature] - featureOrder[b.feature]);
+  const counts: Record<SongYoutubeVideoFeature, number> = {
+    official: 0,
+    backing: 0,
+    solo: 0,
+    alternative: 0,
+  };
+
+  return ordered.slice(0, 16).map((item) => {
+    counts[item.feature]++;
+    const n = counts[item.feature];
+    return {
+      ...item,
+      label: n > 1 ? `${item.label} #${n}` : item.label,
+    };
+  });
+}
+
+export function normalizeSongsterrTags(tags?: string[]): string[] {
+  if (!Array.isArray(tags)) return [];
+  const cleaned = new Set<string>();
+  for (const t of tags) {
+    if (typeof t !== 'string') continue;
+    const trimmed = t.trim().toLowerCase();
+    if (!trimmed || trimmed.startsWith('remark/') || trimmed === 'hot' || trimmed.length > 28) continue;
+    cleaned.add(trimmed);
+    if (cleaned.size >= 10) break;
+  }
+  return [...cleaned];
+}
+
+export function inferStyleFromTags(tags?: string[]): string {
+  if (!tags || tags.length === 0) return 'Rock Alternatif';
+  const primary = tags.slice(0, 4).join(' ').toLowerCase();
+  const all = tags.join(' ').toLowerCase();
+
+  for (const text of [primary, all]) {
+    if (/metal|hard\s*rock|thrash|grunge|heavy/.test(text)) return 'Metal / Hard Rock';
+    if (/funk|soul|disco|r&b|motown/.test(text)) return 'Funk / Soul';
+    if (/reggae|ska|dub/.test(text)) return 'Reggae / Ska';
+    if (/classic\s*rock|70s|60s|oldies|soft\s*rock/.test(text)) return 'Classic Rock';
+    if (/electronic|hip-hop|hip\s*hop/.test(text)) return 'Pop / Indie';
+    if (/alternative\s*rock|alt\s*rock|garage\s*rock|punk/.test(text)) return 'Rock Alternatif';
+    if (/jazz|blues/.test(text)) return 'Jazz / Blues';
+    if (/pop|indie/.test(text)) return 'Pop / Indie';
+  }
+  return 'Rock Alternatif';
+}
+
+export function detectLyricsInTracks(tracks: SongsterrTrack[]): boolean {
+  return tracks.some(
+    (t) =>
+      Array.isArray(t.newLyrics) &&
+      t.newLyrics.some((l) => typeof l?.text === 'string' && l.text.trim().replace(/\u00a0/g, '').length > 0)
+  );
+}
+
+export function parseYoutubeVideoId(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  if (/^[a-zA-Z0-9_-]{11}$/.test(trimmed)) return trimmed;
+  try {
+    const url = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
+    const host = url.hostname.replace(/^www\./, '');
+    if (host === 'youtu.be') {
+      const id = url.pathname.slice(1).split('/')[0];
+      return /^[a-zA-Z0-9_-]{11}$/.test(id) ? id : null;
+    }
+    if (host.endsWith('youtube.com') || host.endsWith('youtube-nocookie.com')) {
+      const v = url.searchParams.get('v');
+      if (v && /^[a-zA-Z0-9_-]{11}$/.test(v)) return v;
+      const embedMatch = url.pathname.match(/\/(?:embed|shorts|live)\/([a-zA-Z0-9_-]{11})/);
+      if (embedMatch) return embedMatch[1];
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 export function parseSongsterrHar(rawInput: string, fallbackFileName = 'capture.har'): ParsedHarSongCandidate[] {
@@ -136,6 +301,9 @@ export function parseSongsterrHar(rawInput: string, fallbackFileName = 'capture.
     const musicXml = songsterrJsonToMusicXml(songJson);
     const bassInfo = detectBassInfoFromTracks(songJson.tracks);
     const measureCount = Math.max(...songJson.tracks.map((t) => t.measures?.length ?? 0));
+    const tags = normalizeSongsterrTags(songJson.song?.tags);
+    const youtubeVideos = Array.isArray(songJson.song?.videos) ? songJson.song.videos : [];
+    const hasLyrics = detectLyricsInTracks(songJson.tracks);
     return [
       {
         id: `direct-${Date.now()}`,
@@ -147,6 +315,10 @@ export function parseSongsterrHar(rawInput: string, fallbackFileName = 'capture.
         trackCount: songJson.tracks.length,
         measureCount,
         hasBassTrack: bassInfo.hasBassTrack,
+        hasLyrics,
+        tags,
+        youtubeVideos,
+        suggestedStyle: inferStyleFromTags(tags),
         bassTrackName: bassInfo.bassTrackName,
         bassTuning: bassInfo.bassTuning,
         sourceUrl: songJson.sourceUrl,
@@ -243,6 +415,9 @@ export function parseSongsterrHar(rawInput: string, fallbackFileName = 'capture.
 
     const title = meta?.title?.trim() || fallbackFromUrl.title || fallbackFileName.replace(/\.(har|txt|json)$/i, '');
     const artist = meta?.artist?.trim() || fallbackFromUrl.artist || 'Artiste Songsterr';
+    const tags = normalizeSongsterrTags(meta?.tags);
+    const youtubeVideos = extractYoutubeVideosFromMeta(meta?.videos);
+    const hasLyrics = detectLyricsInTracks(sortedTracks);
 
     const songJson: SongsterrExportFile = {
       format: 'local-music-player.songsterr-import',
@@ -256,6 +431,8 @@ export function parseSongsterrHar(rawInput: string, fallbackFileName = 'capture.
         artist,
         tempoBpm,
         timeSignature: firstSig,
+        tags,
+        videos: youtubeVideos,
       },
       tracks: sortedTracks.map((t, i) => ({
         name: t.name ?? meta?.tracks?.[i]?.name ?? `Piste ${i + 1}`,
@@ -263,9 +440,12 @@ export function parseSongsterrHar(rawInput: string, fallbackFileName = 'capture.
         instrumentId: t.instrumentId ?? meta?.tracks?.[i]?.instrumentId,
         volume: t.volume ?? meta?.tracks?.[i]?.volume ?? 1,
         balance: t.balance ?? meta?.tracks?.[i]?.balance ?? 0,
+        capo: t.capo ?? meta?.tracks?.[i]?.capo,
+        twelveStringSound: t.twelveStringSound ?? meta?.tracks?.[i]?.twelveStringSound,
         tuning: t.tuning ?? meta?.tracks?.[i]?.tuning,
         frets: t.frets,
         strings: t.strings,
+        newLyrics: Array.isArray(t.newLyrics) && t.newLyrics.length > 0 ? t.newLyrics : undefined,
         automations: t.automations,
         measures: t.measures,
       })),
@@ -285,6 +465,10 @@ export function parseSongsterrHar(rawInput: string, fallbackFileName = 'capture.
       trackCount: songJson.tracks.length,
       measureCount,
       hasBassTrack: bassInfo.hasBassTrack,
+      hasLyrics,
+      tags,
+      youtubeVideos,
+      suggestedStyle: inferStyleFromTags(tags),
       bassTrackName: bassInfo.bassTrackName,
       bassTuning: bassInfo.bassTuning,
       sourceUrl: pageUrl,

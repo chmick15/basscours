@@ -7,6 +7,7 @@ interface MasteringChain {
   mudCut: BiquadFilterNode;
   presence: BiquadFilterNode;
   air: BiquadFilterNode;
+  warmthDrive: WaveShaperNode;
   dryGain: GainNode;
   wetGain: GainNode;
   compressor: DynamicsCompressorNode;
@@ -28,6 +29,7 @@ interface PresetTuning {
   presenceFreq: number;
   presenceDb: number;
   airDb: number;
+  tubeDrive: number;
   wetLevel: number;
   dryLevel: number;
   compThreshold: number;
@@ -41,31 +43,32 @@ export const MASTERING_PRESET_INFO: Record<
 > = {
   songsterr: {
     label: 'Songsterr',
-    description: 'Mix studio équilibré : grave tendu, attaque cordes + légère salle',
+    description: 'Mix studio naturel : corps boisé guitare, grave tendu & aigus doux',
   },
   bass_focus: {
     label: 'Focus Basse',
-    description: 'Basse en avant (+7,5 dB graves & attaque) et guitares creusées',
+    description: 'Grain ampli basse Ampeg (+7,5 dB graves, harmoniques chaudes & attaque)',
   },
   natural: {
     label: 'Naturel',
-    description: 'SoundFont brut sans égalisation ni réverbération',
+    description: 'SoundFont brut sans égalisation ni saturation ni réverbération',
   },
 };
 
 const PRESET_TUNINGS: Record<MasteringPreset, PresetTuning> = {
   songsterr: {
-    lowPunchDb: 3.5,
-    mudCutFreq: 285,
-    mudCutDb: -3.0,
-    presenceFreq: 2400,
-    presenceDb: 3.2,
-    airDb: 2.2,
-    wetLevel: 0.09,
-    dryLevel: 0.94,
-    compThreshold: -16,
-    compRatio: 3.4,
-    makeupGain: 1.18,
+    lowPunchDb: 2.0,
+    mudCutFreq: 195,
+    mudCutDb: 1.6,
+    presenceFreq: 2100,
+    presenceDb: 0.6,
+    airDb: -1.4,
+    tubeDrive: 0,
+    wetLevel: 0.04,
+    dryLevel: 0.97,
+    compThreshold: -14,
+    compRatio: 2.4,
+    makeupGain: 1.08,
   },
   bass_focus: {
     lowPunchDb: 7.5,
@@ -74,11 +77,12 @@ const PRESET_TUNINGS: Record<MasteringPreset, PresetTuning> = {
     presenceFreq: 2050,
     presenceDb: 4.5,
     airDb: 0.5,
-    wetLevel: 0.025,
+    tubeDrive: 1.55,
+    wetLevel: 0.03,
     dryLevel: 0.98,
     compThreshold: -18,
     compRatio: 4.2,
-    makeupGain: 1.24,
+    makeupGain: 1.18,
   },
   natural: {
     lowPunchDb: 0,
@@ -87,6 +91,7 @@ const PRESET_TUNINGS: Record<MasteringPreset, PresetTuning> = {
     presenceFreq: 2400,
     presenceDb: 0,
     airDb: 0,
+    tubeDrive: 0,
     wetLevel: 0,
     dryLevel: 1.0,
     compThreshold: -4,
@@ -109,9 +114,33 @@ function setParamSmooth(param: AudioParam, value: number, now: number): void {
   }
 }
 
+function buildTubeWarmthCurve(drive: number): Float32Array<ArrayBuffer> {
+  const samples = 1024;
+  const buffer = new ArrayBuffer(samples * 4);
+  const curve = new Float32Array(buffer);
+  if (drive <= 0) {
+    for (let i = 0; i < samples; i++) {
+      curve[i] = (i * 2) / (samples - 1) - 1;
+    }
+    return curve;
+  }
+  const norm = Math.tanh(drive);
+  for (let i = 0; i < samples; i++) {
+    const x = (i * 2) / (samples - 1) - 1;
+    // Gentle asymmetric tube curve to enrich low-end bass harmonics without harsh clipping
+    const shaped = Math.tanh(x * drive + 0.06 * x * x * drive) / Math.max(0.001, norm);
+    curve[i] = Math.max(-1, Math.min(1, shaped * 0.94));
+  }
+  return curve;
+}
+
+const LINEAR_CURVE = buildTubeWarmthCurve(0);
+const SONGSTERR_CURVE = buildTubeWarmthCurve(1.25);
+const BASS_FOCUS_CURVE = buildTubeWarmthCurve(1.55);
+
 function createStudioRoomImpulse(ctx: BaseAudioContext): AudioBuffer {
   const sampleRate = ctx.sampleRate || 44100;
-  const durationSec = 0.14;
+  const durationSec = 0.16;
   const length = Math.max(1, Math.floor(sampleRate * durationSec));
   const buffer = ctx.createBuffer(2, length, sampleRate);
 
@@ -122,9 +151,9 @@ function createStudioRoomImpulse(ctx: BaseAudioContext): AudioBuffer {
       seed = (seed * 16807) % 2147483647;
       const white = (seed / 2147483647) * 2 - 1;
       const t = i / length;
-      const env = Math.pow(1 - t, 2.8);
+      const env = Math.pow(1 - t, 2.6);
       const prev = i > 0 ? data[i - 1] : 0;
-      data[i] = prev * 0.35 + white * env * 0.28;
+      data[i] = prev * 0.42 + white * env * 0.26;
     }
   }
   return buffer;
@@ -133,6 +162,13 @@ function createStudioRoomImpulse(ctx: BaseAudioContext): AudioBuffer {
 function applyPresetToChain(chain: MasteringChain, preset: MasteringPreset): void {
   const t = PRESET_TUNINGS[preset];
   const now = chain.ctx.currentTime || 0;
+
+  chain.warmthDrive.curve =
+    preset === 'bass_focus'
+      ? BASS_FOCUS_CURVE
+      : preset === 'songsterr'
+      ? SONGSTERR_CURVE
+      : LINEAR_CURVE;
 
   setParamSmooth(chain.lowPunch.gain, t.lowPunchDb, now);
   setParamSmooth(chain.mudCut.frequency, t.mudCutFreq, now);
@@ -187,6 +223,10 @@ function getOrCreateChain(
   air.type = 'highshelf';
   air.frequency.value = 7200;
 
+  const warmthDrive = tagNode(ctx.createWaveShaper());
+  warmthDrive.curve = LINEAR_CURVE;
+  warmthDrive.oversample = '2x';
+
   const dryGain = tagNode(ctx.createGain());
   const wetGain = tagNode(ctx.createGain());
   const convolver = tagNode(ctx.createConvolver());
@@ -211,9 +251,10 @@ function getOrCreateChain(
   rawConnect.call(lowPunch, mudCut);
   rawConnect.call(mudCut, presence);
   rawConnect.call(presence, air);
+  rawConnect.call(air, warmthDrive);
 
-  rawConnect.call(air, dryGain);
-  rawConnect.call(air, convolver);
+  rawConnect.call(warmthDrive, dryGain);
+  rawConnect.call(warmthDrive, convolver);
   rawConnect.call(convolver, wetGain);
 
   rawConnect.call(dryGain, compressor);
@@ -230,6 +271,7 @@ function getOrCreateChain(
     mudCut,
     presence,
     air,
+    warmthDrive,
     dryGain,
     wetGain,
     compressor,
@@ -298,6 +340,11 @@ export function installAudioMasteringHook(): void {
       ? nativeConnect.call(this, destination, output)
       : nativeConnect.call(this, destination);
   } as AudioNode['connect'];
+}
+
+export function getOrCreateMasteringInput(ctx: BaseAudioContext): AudioNode {
+  const nativeConnect = AudioNode.prototype.connect as unknown as RawConnectFn;
+  return getOrCreateChain(ctx, nativeConnect).input;
 }
 
 export function setMasteringPreset(preset: MasteringPreset): void {

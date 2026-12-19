@@ -37,6 +37,25 @@ export interface SongsterrMeasure {
   signature?: [number, number];
   marker?: { text?: string };
   keySignature?: { accidentalCount?: number; mode?: string };
+  repeatStart?: boolean;
+  repeat?: number;
+}
+
+export type SongYoutubeVideoFeature = 'official' | 'backing' | 'solo' | 'alternative';
+
+export interface SongYoutubeVideo {
+  videoId: string;
+  feature: SongYoutubeVideoFeature;
+  label: string;
+  title?: string;
+  status?: string;
+  points?: number;
+  countries?: string[];
+}
+
+export interface SongsterrLyricLine {
+  offset?: number;
+  text?: string;
 }
 
 export interface SongsterrTrack {
@@ -45,9 +64,12 @@ export interface SongsterrTrack {
   instrumentId?: number;
   volume?: number;
   balance?: number;
+  capo?: number;
+  twelveStringSound?: boolean;
   tuning?: number[];
   frets?: number;
   strings?: number;
+  newLyrics?: SongsterrLyricLine[];
   automations?: {
     tempo?: Array<{ measure?: number; position?: number; bpm?: number }>;
   };
@@ -66,8 +88,133 @@ export interface SongsterrExportFile {
     artist: string;
     tempoBpm: number;
     timeSignature: [number, number];
+    tags?: string[];
+    videos?: SongYoutubeVideo[];
   };
   tracks: SongsterrTrack[];
+}
+
+export function parseBarRange(barRange?: string): { startBar: number; endBar: number } | null {
+  if (!barRange) return null;
+  const m = barRange.match(/(\d+)\s*[–-]\s*(\d+)/);
+  if (m) {
+    const a = Number(m[1]);
+    const b = Number(m[2]);
+    if (a >= 1 && b >= a) return { startBar: a, endBar: b };
+  }
+  const single = barRange.match(/(\d+)/);
+  if (single) {
+    const n = Number(single[1]);
+    if (n >= 1) return { startBar: n, endBar: n };
+  }
+  return null;
+}
+
+/**
+ * Slices ALL tracks (bass, drums, guitars, keys, vocals) of a SongsterrExportFile
+ * to the 1-indexed inclusive range [startBar, endBar], carrying forward active
+ * time signature so odd-meter songs like Money (7/4) stay exact.
+ */
+export function sliceSongsterrJsonToBars(
+  source: SongsterrExportFile,
+  startBar: number,
+  endBar: number,
+  maxTracks = 6
+): SongsterrExportFile | null {
+  const sIdx = Math.max(0, startBar - 1);
+  const eIdx = Math.max(sIdx + 1, endBar);
+  if (!Array.isArray(source.tracks) || source.tracks.length === 0) return null;
+
+  // Keep bass, drums, vocals, and up to a few main harmonic instruments so alphaTab renders cleanly & fast
+  const noteCountOf = (t: SongsterrTrack) =>
+    (t.measures ?? []).reduce(
+      (acc, m) =>
+        acc +
+        (m.voices?.[0]?.beats ?? []).reduce(
+          (bAcc, b) =>
+            bAcc +
+            (b.notes ?? []).filter(
+              (n) => n && !n.rest && typeof n.fret === 'number'
+            ).length,
+          0
+        ),
+      0
+    );
+
+  const scoreTrack = (t: SongsterrTrack) => {
+    const id = t.instrumentId ?? -1;
+    const text = `${t.instrument ?? ''} ${t.name ?? ''}`;
+    if (id >= 33 && id <= 37) {
+      const is4Str = t.tuning?.length === 4;
+      return 100000 + (is4Str ? 10000 : 0) + noteCountOf(t);
+    }
+    if ((id >= 32 && id <= 39) || /bass|basse|stingray/i.test(text)) {
+      return 50000 + noteCountOf(t);
+    }
+    if (trackIsDrums(t)) return 40000;
+    if (/vocal|voice|chant|lead|melody/i.test(text)) return 30000;
+    if ((id >= 0 && id <= 31) || /guitar|guitare|piano|key|organ|clav|synth/i.test(text)) return 20000;
+    return 10000;
+  };
+
+  // Deduplicate keeping at least 1 real bass + 1 drums + harmonic highlights
+  const ranked = [...source.tracks]
+    .filter((t) => Array.isArray(t.measures) && t.measures.length > sIdx)
+    .sort((a, b) => scoreTrack(b) - scoreTrack(a));
+
+  // Keep up to maxTracks, guaranteeing best bass track and drums if present
+  const picked: SongsterrTrack[] = [];
+  const used = new Set<SongsterrTrack>();
+  const firstBass = ranked.find((t) => trackIsBass(t));
+  if (firstBass) { picked.push(firstBass); used.add(firstBass); }
+  const firstDrums = ranked.find((t) => !used.has(t) && trackIsDrums(t));
+  if (firstDrums) { picked.push(firstDrums); used.add(firstDrums); }
+  for (const t of ranked) {
+    if (picked.length >= maxTracks) break;
+    if (!used.has(t)) { picked.push(t); used.add(t); }
+  }
+  if (picked.length === 0) return null;
+
+  let effectiveSig: [number, number] = source.song.timeSignature ?? [4, 4];
+  const refMeasures = picked[0].measures ?? [];
+  for (let i = 0; i <= Math.min(sIdx, refMeasures.length - 1); i++) {
+    const sig = refMeasures[i]?.signature;
+    if (Array.isArray(sig) && sig.length === 2) {
+      effectiveSig = [sig[0], sig[1]];
+    }
+  }
+
+  const slicedTracks: SongsterrTrack[] = picked.map((t) => {
+    const ms = t.measures ?? [];
+    const slice = ms.slice(sIdx, Math.min(eIdx, ms.length)).map((m, idx) => {
+      if (idx === 0) {
+        return {
+          ...m,
+          signature: m.signature ?? effectiveSig,
+          repeatStart: false,
+          repeat: undefined,
+        };
+      }
+      return { ...m, repeatStart: false, repeat: undefined };
+    });
+    return {
+      ...t,
+      newLyrics: undefined,
+      measures: slice,
+    };
+  });
+
+  if (slicedTracks[0].measures!.length === 0) return null;
+
+  return {
+    ...source,
+    song: {
+      ...source.song,
+      title: `${source.song.title} (m.${startBar}–${endBar})`,
+      timeSignature: effectiveSig,
+    },
+    tracks: slicedTracks,
+  };
 }
 
 const DIV = 960;

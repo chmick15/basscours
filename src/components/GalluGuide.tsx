@@ -1,15 +1,26 @@
 import { ArrowRight, BookOpen, Gauge, GraduationCap, Music2, X } from 'lucide-react';
 import { useState } from 'react';
-import galluMascot from '../assets/images/gallu_portrait_real_1797691647955.jpg';
+import galluMascot from '../assets/images/gallu_character_1797694147077.jpg';
+import galluBassPlay from '../assets/images/gallu_bass_play_1797695005470.jpg';
+import galluBassCoach from '../assets/images/gallu_bass_coach_1797695005475.jpg';
 
-export { galluMascot };
+export { galluMascot, galluBassPlay, galluBassCoach };
+
+export type GalluPose = 'default' | 'play' | 'coach';
+
+const POSE_SRC: Record<GalluPose, string> = {
+  default: galluMascot,
+  play: galluBassPlay,
+  coach: galluBassCoach,
+};
 
 interface GalluAvatarProps {
   size?: 'sm' | 'md' | 'lg' | 'xl';
+  pose?: GalluPose;
   className?: string;
 }
 
-export function GalluAvatar({ size = 'md', className = '' }: GalluAvatarProps) {
+export function GalluAvatar({ size = 'md', pose = 'default', className = '' }: GalluAvatarProps) {
   const dims =
     size === 'sm'
       ? 'h-8 w-8 rounded-lg'
@@ -23,9 +34,9 @@ export function GalluAvatar({ size = 'md', className = '' }: GalluAvatarProps) {
       className={`relative shrink-0 overflow-hidden border border-[#3f355c] bg-[#161320] ${dims} ${className}`}
     >
       <img
-        src={galluMascot}
-        alt="Gallu, le coq asturien guide de Bass Cours"
-        className="h-full w-full object-cover object-[58%_22%]"
+        src={POSE_SRC[pose]}
+        alt="Gallu, guide de Bass Cours avec sa basse"
+        className="h-full w-full object-cover object-center"
         referrerPolicy="no-referrer"
       />
     </div>
@@ -35,6 +46,7 @@ export function GalluAvatar({ size = 'md', className = '' }: GalluAvatarProps) {
 interface GalluTipProps {
   title?: string;
   message: string;
+  pose?: GalluPose;
   actionLabel?: string;
   onAction?: () => void;
   compact?: boolean;
@@ -43,6 +55,7 @@ interface GalluTipProps {
 export function GalluTip({
   title = 'Gallu',
   message,
+  pose = 'coach',
   actionLabel,
   onAction,
   compact = false,
@@ -53,7 +66,7 @@ export function GalluTip({
         compact ? 'p-3' : 'p-4'
       }`}
     >
-      <GalluAvatar size={compact ? 'sm' : 'md'} />
+      <GalluAvatar size={compact ? 'sm' : 'md'} pose={pose} />
       <div className="min-w-0 flex-1">
         <div className="font-['Outfit'] text-xs font-semibold text-[#e8dcf7]">{title}</div>
         <p className="mt-0.5 text-xs leading-relaxed text-[#cfc8df]">{message}</p>
@@ -87,38 +100,43 @@ const TOUR_STEPS: Array<{
   ctaLabel: string;
   view: 'parcours' | 'library' | 'practice';
   icon: typeof GraduationCap;
+  pose: GalluPose;
 }> = [
   {
     title: 'Parcours structuré sur 6 mois',
-    body: "Moi c'est Gallu. Ton parcours est rangé en 26 semaines progressives : chaque séance sépare le cours, les exercices interactifs et le bilan final.",
+    body: "Moi c'est Gallu. Ton parcours est structuré autour de morceaux réels avec des exercices progressifs : chaque séance sépare le cours, les exercices interactifs et le bilan. Tu peux aussi réorganiser, renommer et enrichir le parcours.",
     location: 'Onglet Parcours',
     ctaLabel: 'Ouvrir le Parcours',
     view: 'parcours',
     icon: GraduationCap,
+    pose: 'play',
   },
   {
-    title: 'Paliers de vitesse directs',
-    body: "Clique directement sur un palier BPM pour régler le rythme instantanément. Une fois l'exercice fluide 3 fois de suite, coche la petite case à côté pour valider ce palier.",
+    title: 'Paliers de vitesse & XP réelle',
+    body: "Clique directement sur un palier BPM pour régler le rythme instantanément. Une fois l'exercice fluide 3 fois de suite, coche la case à côté pour valider ce palier, gagner de l'XP et comparer ton avancement entre les leçons.",
     location: 'Sur chaque exercice',
     ctaLabel: 'Voir les exercices',
     view: 'parcours',
     icon: Gauge,
+    pose: 'coach',
   },
   {
-    title: 'Bibliothèque & 10 morceaux du cours',
-    body: "Tes morceaux sont classés par dossiers, styles et favoris. Tu peux importer le pack HAR des 10 chansons du cours en un clic, ou ajouter tes fichiers Guitar Pro et MusicXML depuis le bouton Importer.",
+    title: 'Bibliothèque & 31 morceaux du cours',
+    body: "Tes morceaux sont classés par dossiers, styles et favoris. Tu peux importer le pack HAR des 31 chansons du cours en un clic, ou ajouter tes fichiers Guitar Pro et MusicXML depuis le bouton Importer.",
     location: 'Onglet Bibliothèque · bouton Importer',
     ctaLabel: 'Ouvrir la Bibliothèque',
     view: 'library',
     icon: BookOpen,
+    pose: 'play',
   },
   {
-    title: 'Lecteur avec tous les outils au même endroit',
-    body: "Quand tu joues un morceau ou un exercice, tout est réuni autour de la partition : accordeur micro en direct, métronome avec décompte, boucle de mesure, vitesse réglable et mixeur multi-pistes.",
-    location: 'Onglet Lecteur',
+    title: 'Décompte automatique en leçon',
+    body: "Quand tu ouvres un exercice de leçon, le décompte 1 · 2 · 3 · 4 s'active automatiquement avant la première note. Accordeur micro, métronome, boucle de mesure et mixeur multi-pistes restent réunis autour de la partition.",
+    location: 'Onglet Lecteur & Exercices',
     ctaLabel: 'Ouvrir le Lecteur',
     view: 'practice',
     icon: Music2,
+    pose: 'coach',
   },
 ];
 
@@ -140,7 +158,7 @@ export function GalluTourModal({ open, onClose, onNavigate }: GalluTourModalProp
       <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-[#3a3154] bg-[#161320] shadow-2xl">
         <div className="flex items-center justify-between border-b border-[#2b253d] px-5 py-4">
           <div className="flex items-center gap-3">
-            <GalluAvatar size="md" />
+            <GalluAvatar size="md" pose={step.pose} />
             <div>
               <div className="font-['Outfit'] text-sm font-bold text-white">
                 Gallu · Présentation des outils

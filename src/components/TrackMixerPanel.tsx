@@ -1,6 +1,6 @@
 import * as alphaTab from '@coderline/alphatab';
-import { Eye, EyeOff, Sliders, Volume2, VolumeX, X } from 'lucide-react';
-import { useState } from 'react';
+import { Download, Eye, EyeOff, FolderUp, Loader2, Sliders, Sparkles, Volume2, VolumeX, X } from 'lucide-react';
+import { useRef, useState } from 'react';
 import {
   ClefChoice,
   DisplayMode,
@@ -10,6 +10,7 @@ import {
   TrackAdaptationConfig,
 } from '../lib/instrumentAdapter';
 import { MASTERING_PRESET_INFO, MasteringPreset } from '../lib/audioMastering';
+import { formatMegabytes, SoundFontMeta, SoundFontProfileId } from '../lib/soundfontManager';
 
 interface TrackMixerPanelProps {
   tracks: alphaTab.model.Track[];
@@ -18,6 +19,15 @@ interface TrackMixerPanelProps {
   focusTrackIndex: number;
   masterVolume: number;
   masteringPreset: MasteringPreset;
+  activeSoundFont?: SoundFontProfileId;
+  soundFontLoadingProfile?: SoundFontProfileId | null;
+  soundFontDownloadPercent?: number | null;
+  cachedStudioHdMeta?: SoundFontMeta | null;
+  cachedCustomMeta?: SoundFontMeta | null;
+  soundFontStatusMessage?: string;
+  onSelectSoundFontProfile?: (profile: SoundFontProfileId) => void;
+  onCancelSoundFontLoad?: () => void;
+  onImportCustomSoundFont?: (file: File) => void;
   onMasteringPresetChange: (preset: MasteringPreset) => void;
   onMasterVolumeChange: (volume: number) => void;
   onToggleTrackVisible: (trackIndex: number) => void;
@@ -33,6 +43,15 @@ export function TrackMixerPanel({
   focusTrackIndex,
   masterVolume,
   masteringPreset,
+  activeSoundFont = 'fast',
+  soundFontLoadingProfile = null,
+  soundFontDownloadPercent = null,
+  cachedStudioHdMeta = null,
+  cachedCustomMeta = null,
+  soundFontStatusMessage = '',
+  onSelectSoundFontProfile,
+  onCancelSoundFontLoad,
+  onImportCustomSoundFont,
   onMasteringPresetChange,
   onMasterVolumeChange,
   onToggleTrackVisible,
@@ -41,6 +60,7 @@ export function TrackMixerPanel({
   onClose,
 }: TrackMixerPanelProps) {
   const [expandedTrack, setExpandedTrack] = useState<number | null>(null);
+  const customSfInputRef = useRef<HTMLInputElement | null>(null);
 
   return (
     <aside className="flex flex-col gap-4">
@@ -98,6 +118,130 @@ export function TrackMixerPanel({
             {MASTERING_PRESET_INFO[masteringPreset].description}
           </p>
         </div>
+
+        {/* Qualité SoundFont (Rapide 1 Mo / Studio HD / Import .sf2/.sf3) */}
+        {onSelectSoundFontProfile && (
+        <div className="mt-4">
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#a39bb8]">
+              <Sparkles className="h-3 w-3 text-[#c9a7eb]" />
+              Banque d&apos;instruments
+            </span>
+            <button
+              type="button"
+              disabled={soundFontLoadingProfile !== null || !onImportCustomSoundFont}
+              onClick={() => customSfInputRef.current?.click()}
+              className="inline-flex items-center gap-1 rounded border border-[#2b253d] bg-[#0d0b12]/80 px-2 py-0.5 text-[10px] font-medium text-[#c9a7eb] hover:border-[#663399] hover:text-white disabled:opacity-40"
+              title="Importer une SoundFont .sf2 ou .sf3 depuis votre ordinateur"
+            >
+              <FolderUp className="h-3 w-3" />
+              Importer .sf2/.sf3
+            </button>
+            <input
+              ref={customSfInputRef}
+              type="file"
+              accept=".sf2,.sf3"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file && onImportCustomSoundFont) onImportCustomSoundFont(file);
+                e.currentTarget.value = '';
+              }}
+            />
+          </div>
+
+          <div className="grid grid-cols-3 gap-1 rounded-lg border border-[#2b253d] bg-[#0d0b12]/70 p-1">
+            <button
+              type="button"
+              disabled={soundFontLoadingProfile !== null}
+              onClick={() => onSelectSoundFontProfile('fast')}
+              aria-pressed={activeSoundFont === 'fast'}
+              className={`rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                activeSoundFont === 'fast'
+                  ? 'bg-[#663399] text-white font-semibold'
+                  : 'text-[#a39bb8] hover:text-white'
+              } disabled:opacity-60`}
+              title="SoundFont intégrée (955 Ko) — démarrage instantané"
+            >
+              Rapide
+            </button>
+
+            <button
+              type="button"
+              disabled={soundFontLoadingProfile !== null}
+              onClick={() => onSelectSoundFontProfile('studio_hd')}
+              aria-pressed={activeSoundFont === 'studio_hd'}
+              className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                activeSoundFont === 'studio_hd'
+                  ? 'bg-[#663399] text-white font-semibold'
+                  : 'text-[#a39bb8] hover:text-white'
+              } disabled:opacity-60`}
+              title={
+                cachedStudioHdMeta
+                  ? `${cachedStudioHdMeta.label} en cache local`
+                  : 'Télécharger FluidR3 Studio HD (~23 Mo, mis en cache 1 seule fois)'
+              }
+            >
+              {soundFontLoadingProfile === 'studio_hd' ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : !cachedStudioHdMeta ? (
+                <Download className="h-3 w-3" />
+              ) : null}
+              Studio HD
+            </button>
+
+            <button
+              type="button"
+              disabled={soundFontLoadingProfile !== null || !cachedCustomMeta}
+              onClick={() => onSelectSoundFontProfile('custom')}
+              aria-pressed={activeSoundFont === 'custom'}
+              className={`truncate rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                activeSoundFont === 'custom'
+                  ? 'bg-[#663399] text-white font-semibold'
+                  : cachedCustomMeta
+                  ? 'text-[#a39bb8] hover:text-white'
+                  : 'text-[#5c5375] cursor-not-allowed'
+              }`}
+              title={
+                cachedCustomMeta
+                  ? `${cachedCustomMeta.label} (${formatMegabytes(cachedCustomMeta.sizeBytes)})`
+                  : 'Importez d’abord un fichier .sf2 ou .sf3'
+              }
+            >
+              {cachedCustomMeta ? 'Perso' : 'Aucune'}
+            </button>
+          </div>
+
+          {soundFontLoadingProfile !== null && (
+            <div className="mt-2 rounded-lg border border-[#2b253d] bg-[#0d0b12]/80 p-2">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[#e3d1f7]">
+                <span className="truncate">
+                  {soundFontDownloadPercent !== null
+                    ? `Téléchargement Studio HD… ${soundFontDownloadPercent}%`
+                    : 'Chargement de la banque HD…'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onCancelSoundFontLoad?.()}
+                  className="shrink-0 text-[10px] font-semibold text-red-300 hover:text-red-200"
+                >
+                  Annuler
+                </button>
+              </div>
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[#2b253d]">
+                <div
+                  className="h-full bg-[#8a4fd1] transition-all duration-150"
+                  style={{ width: `${soundFontDownloadPercent ?? 18}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {soundFontStatusMessage && (
+            <p className="mt-1.5 text-[11px] text-[#8f86a8]">{soundFontStatusMessage}</p>
+          )}
+        </div>
+        )}
 
         {/* Master Volume */}
         <div className="mt-4">

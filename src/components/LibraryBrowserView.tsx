@@ -11,6 +11,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  SlidersHorizontal,
   Star,
   Trash2,
   User,
@@ -23,8 +24,10 @@ import {
   buildLibraryBackupJson,
   LibraryFolder,
   LibrarySong,
+  SongDifficulty,
   SongMastery,
 } from '../lib/libraryStore';
+import { GalluAvatar } from './GalluGuide';
 
 export interface BatchImportReport {
   sourceLabel: string;
@@ -43,7 +46,7 @@ interface LibraryBrowserViewProps {
   onToggleFavorite: (songId: string) => Promise<void>;
   onUpdateSongMeta: (
     songId: string,
-    patch: Partial<Pick<LibrarySong, 'folderId' | 'mastery' | 'style'>>
+    patch: Partial<Pick<LibrarySong, 'folderId' | 'mastery' | 'style' | 'difficulty'>>
   ) => Promise<void>;
   onDeleteSong: (songId: string) => Promise<void>;
   onRestoreSong: (songId: string) => Promise<void>;
@@ -58,12 +61,26 @@ interface LibraryBrowserViewProps {
 }
 
 type GroupMode = 'folders' | 'style' | 'artist' | 'favorites' | 'trash';
+type SortMode = 'recent' | 'title' | 'artist' | 'bpm_asc' | 'bpm_desc' | 'mastery';
+type ContentFilter = 'all' | 'bass' | 'video' | 'lyrics';
 
 const MASTERY_LABELS: Record<SongMastery, string> = {
   nouveau: 'À découvrir',
   en_cours: 'En travail',
   maitrise: 'Maîtrisé',
 };
+
+const MASTERY_ORDER: Record<SongMastery, number> = {
+  en_cours: 0,
+  nouveau: 1,
+  maitrise: 2,
+};
+
+function songHasVideo(song: LibrarySong): boolean {
+  if (Array.isArray(song.youtubeVideos) && song.youtubeVideos.length > 0) return true;
+  if (song.songsterrJsonPayload && song.songsterrJsonPayload.includes('"videoId"')) return true;
+  return false;
+}
 
 export function LibraryBrowserView({
   folders,
@@ -88,10 +105,15 @@ export function LibraryBrowserView({
   const [groupMode, setGroupMode] = useState<GroupMode>('folders');
   const [selectedGroupKey, setSelectedGroupKey] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [difficultyFilter, setDifficultyFilter] = useState<'ALL' | SongDifficulty>('ALL');
+  const [masteryFilter, setMasteryFilter] = useState<'ALL' | SongMastery>('ALL');
+  const [contentFilter, setContentFilter] = useState<ContentFilter>('all');
+  const [sortMode, setSortMode] = useState<SortMode>('recent');
   const [newFolderInput, setNewFolderInput] = useState('');
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [selectedSongIds, setSelectedSongIds] = useState<Set<string>>(() => new Set());
   const [zipping, setZipping] = useState(false);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [confirmEmptyTrash, setConfirmEmptyTrash] = useState(false);
   const [backupFeedback, setBackupFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
@@ -104,6 +126,20 @@ export function LibraryBrowserView({
     folders.forEach((f) => m.set(f.id, f.name));
     return m;
   }, [folders]);
+
+  const suggestedSong = useMemo(() => {
+    const inProgress = activeSongs.find((s) => s.mastery === 'en_cours');
+    if (inProgress) return inProgress;
+    const fav = activeSongs.find((s) => s.favorite);
+    if (fav) return fav;
+    return activeSongs.find((s) => s.hasBassTrack) ?? activeSongs[0] ?? null;
+  }, [activeSongs]);
+
+  const hasActiveFilters =
+    difficultyFilter !== 'ALL' ||
+    masteryFilter !== 'ALL' ||
+    contentFilter !== 'all' ||
+    searchQuery.trim().length > 0;
 
   const groupBuckets = useMemo(() => {
     if (groupMode === 'folders') {
@@ -134,23 +170,68 @@ export function LibraryBrowserView({
   const filteredSongs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const pool = groupMode === 'trash' ? trashedSongs : activeSongs;
-    return pool.filter((song) => {
+    const matched = pool.filter((song) => {
       if (groupMode === 'favorites' && !song.favorite) return false;
       if (selectedGroupKey !== 'ALL' && groupMode !== 'trash') {
         if (groupMode === 'folders' && song.folderId !== selectedGroupKey) return false;
         if (groupMode === 'style' && song.style !== selectedGroupKey) return false;
         if (groupMode === 'artist' && song.artist !== selectedGroupKey) return false;
       }
+      if (difficultyFilter !== 'ALL' && song.difficulty !== difficultyFilter) return false;
+      if (masteryFilter !== 'ALL' && song.mastery !== masteryFilter) return false;
+      if (contentFilter === 'bass' && !song.hasBassTrack) return false;
+      if (contentFilter === 'video' && !songHasVideo(song)) return false;
+      if (contentFilter === 'lyrics' && !song.hasLyrics) return false;
       if (!q) return true;
       const folderName = folderNameMap.get(song.folderId) ?? '';
+      const tagsText = Array.isArray(song.tags) ? song.tags.join(' ').toLowerCase() : '';
       return (
         song.title.toLowerCase().includes(q) ||
         song.artist.toLowerCase().includes(q) ||
         song.style.toLowerCase().includes(q) ||
-        folderName.toLowerCase().includes(q)
+        song.tuningLabel.toLowerCase().includes(q) ||
+        String(song.tempoBpm).includes(q) ||
+        folderName.toLowerCase().includes(q) ||
+        tagsText.includes(q)
       );
     });
-  }, [activeSongs, trashedSongs, groupMode, selectedGroupKey, searchQuery, folderNameMap]);
+
+    return [...matched].sort((a, b) => {
+      switch (sortMode) {
+        case 'title':
+          return a.title.localeCompare(b.title);
+        case 'artist':
+          return a.artist.localeCompare(b.artist) || a.title.localeCompare(b.title);
+        case 'bpm_asc':
+          return a.tempoBpm - b.tempoBpm;
+        case 'bpm_desc':
+          return b.tempoBpm - a.tempoBpm;
+        case 'mastery':
+          return MASTERY_ORDER[a.mastery] - MASTERY_ORDER[b.mastery] || a.title.localeCompare(b.title);
+        case 'recent':
+        default:
+          return (b.lastPlayedAt ?? b.createdAt ?? 0) - (a.lastPlayedAt ?? a.createdAt ?? 0);
+      }
+    });
+  }, [
+    activeSongs,
+    trashedSongs,
+    groupMode,
+    selectedGroupKey,
+    searchQuery,
+    difficultyFilter,
+    masteryFilter,
+    contentFilter,
+    sortMode,
+    folderNameMap,
+  ]);
+
+  function resetAllFilters() {
+    setSearchQuery('');
+    setDifficultyFilter('ALL');
+    setMasteryFilter('ALL');
+    setContentFilter('all');
+  }
 
   async function handleCreateFolderSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -224,10 +305,11 @@ export function LibraryBrowserView({
     });
   }
 
-  const selectedFilteredCount = useMemo(
-    () => filteredSongs.filter((s) => selectedSongIds.has(s.id)).length,
+  const selectedFilteredSongs = useMemo(
+    () => filteredSongs.filter((s) => selectedSongIds.has(s.id)),
     [filteredSongs, selectedSongIds]
   );
+  const selectedFilteredCount = selectedFilteredSongs.length;
 
   function toggleSelectAllFiltered() {
     if (selectedFilteredCount === filteredSongs.length && filteredSongs.length > 0) {
@@ -245,11 +327,46 @@ export function LibraryBrowserView({
     }
   }
 
+  async function applyBulkMoveFolder(folderId: string) {
+    if (!folderId || selectedFilteredSongs.length === 0) return;
+    setBulkBusy(true);
+    try {
+      for (const s of selectedFilteredSongs) {
+        await onUpdateSongMeta(s.id, { folderId });
+      }
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function applyBulkMastery(mastery: SongMastery) {
+    if (selectedFilteredSongs.length === 0) return;
+    setBulkBusy(true);
+    try {
+      for (const s of selectedFilteredSongs) {
+        await onUpdateSongMeta(s.id, { mastery });
+      }
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  async function applyBulkTrashOrRestore() {
+    if (selectedFilteredSongs.length === 0) return;
+    setBulkBusy(true);
+    try {
+      for (const s of selectedFilteredSongs) {
+        if (groupMode === 'trash') await onRestoreSong(s.id);
+        else await onDeleteSong(s.id);
+      }
+      setSelectedSongIds(new Set());
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
   async function handleBatchZipDownload() {
-    const targets =
-      selectedFilteredCount > 0
-        ? filteredSongs.filter((s) => selectedSongIds.has(s.id))
-        : filteredSongs;
+    const targets = selectedFilteredCount > 0 ? selectedFilteredSongs : filteredSongs;
     if (targets.length === 0) return;
 
     setZipping(true);
@@ -519,7 +636,7 @@ export function LibraryBrowserView({
               Ma bibliothèque
             </h1>
             <p className="mt-0.5 text-xs text-[#8f86a8]">
-              {filteredSongs.length} morceau(x) · utilisez le bouton Importer en haut pour ajouter des partitions.
+              {filteredSongs.length} / {groupMode === 'trash' ? trashedSongs.length : activeSongs.length} morceau(x) affiché(s) · clique sur un titre pour ouvrir la partition et la vidéo.
             </p>
           </div>
           <button
@@ -533,62 +650,232 @@ export function LibraryBrowserView({
             ) : (
               <Radio className="h-3.5 w-3.5 text-[#e3c28d]" />
             )}
-            {importingCoursePack ? 'Import du pack…' : 'Pack 10 morceaux du cours'}
+            {importingCoursePack ? 'Import du pack…' : 'Pack 31 morceaux du cours'}
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative min-w-[220px] flex-1">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[#7c7396]" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Rechercher par titre, artiste, style ou dossier…"
-              className="w-full rounded-lg border border-[#2b253d] bg-[#0d0b12]/80 py-2 pl-9 pr-9 text-xs text-white placeholder-[#6d6487] focus:border-[#8a4fd1] focus:outline-none"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-2.5 text-[#8f86a8] hover:text-white"
-                aria-label="Effacer la recherche"
-              >
-                <X className="h-4 w-4" />
-              </button>
+        {/* Gallu Bass Mascot Suggestion Strip */}
+        {groupMode !== 'trash' && suggestedSong && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#2b253d] bg-[#1b1628] px-4 py-3">
+            <div className="flex min-w-0 flex-1 items-center gap-3">
+              <GalluAvatar size="sm" pose="play" />
+              <p className="min-w-0 text-xs text-[#cfc8df]">
+                <span className="font-['Outfit'] font-semibold text-white">Gallu : </span>
+                envie d’une bonne session ? Reprends{' '}
+                <span className="font-semibold text-[#e3c28d]">{suggestedSong.title}</span>{' '}
+                ({suggestedSong.artist}) — un groove régulier vaut mieux qu’une heure précipitée.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onPlaySong(suggestedSong)}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#663399] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#7b42b5] whitespace-nowrap"
+            >
+              <Play className="h-3 w-3 fill-current" />
+              Ouvrir
+            </button>
+          </div>
+        )}
+
+        {/* Search & Multi-Level Filters */}
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative min-w-[220px] flex-1">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[#7c7396]" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Rechercher par titre, artiste, style, accordage, BPM…"
+                className="w-full rounded-lg border border-[#2b253d] bg-[#0d0b12]/80 py-2 pl-9 pr-9 text-xs text-white placeholder-[#6d6487] focus:border-[#8a4fd1] focus:outline-none"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-2.5 text-[#8f86a8] hover:text-white"
+                  aria-label="Effacer la recherche"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+
+            {filteredSongs.length > 0 && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={toggleSelectAllFiltered}
+                  className="rounded-lg border border-[#2b253d] bg-[#1e1a2b] px-3 py-2 text-xs text-[#c6bed8] hover:text-white whitespace-nowrap shrink-0"
+                >
+                  {selectedFilteredCount === filteredSongs.length
+                    ? 'Tout désélectionner'
+                    : `Tout cocher (${filteredSongs.length})`}
+                </button>
+                <button
+                  type="button"
+                  disabled={zipping}
+                  onClick={() => void handleBatchZipDownload()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#8a4fd1]/60 bg-[#663399]/20 px-3 py-2 text-xs font-semibold text-[#e3d1f7] hover:bg-[#663399] hover:text-white disabled:opacity-50 whitespace-nowrap shrink-0"
+                  title="Télécharger plusieurs partitions d’un coup dans une archive .zip"
+                >
+                  {zipping ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  {selectedFilteredCount > 0 ? `Zip (${selectedFilteredCount})` : `Zip (${filteredSongs.length})`}
+                </button>
+              </div>
             )}
           </div>
 
-          {filteredSongs.length > 0 && (
-            <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 text-[11px] text-[#8f86a8]">
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              Filtres :
+            </span>
+
+            <select
+              value={difficultyFilter}
+              onChange={(e) => setDifficultyFilter(e.target.value as 'ALL' | SongDifficulty)}
+              aria-label="Filtrer par difficulté"
+              className="rounded-md border border-[#2b253d] bg-[#0d0b12] px-2.5 py-1.5 text-[11px] text-[#ede9f5]"
+            >
+              <option value="ALL">Toutes difficultés</option>
+              <option value="Débutant">Débutant</option>
+              <option value="Intermédiaire">Intermédiaire</option>
+              <option value="Confirmé">Confirmé</option>
+            </select>
+
+            <select
+              value={masteryFilter}
+              onChange={(e) => setMasteryFilter(e.target.value as 'ALL' | SongMastery)}
+              aria-label="Filtrer par maîtrise"
+              className="rounded-md border border-[#2b253d] bg-[#0d0b12] px-2.5 py-1.5 text-[11px] text-[#ede9f5]"
+            >
+              <option value="ALL">Toute progression</option>
+              <option value="nouveau">À découvrir</option>
+              <option value="en_cours">En travail</option>
+              <option value="maitrise">Maîtrisé</option>
+            </select>
+
+            <select
+              value={contentFilter}
+              onChange={(e) => setContentFilter(e.target.value as ContentFilter)}
+              aria-label="Filtrer par contenu"
+              className="rounded-md border border-[#2b253d] bg-[#0d0b12] px-2.5 py-1.5 text-[11px] text-[#ede9f5]"
+            >
+              <option value="all">Tout contenu</option>
+              <option value="bass">Avec piste basse</option>
+              <option value="video">Avec vidéo YouTube</option>
+              <option value="lyrics">Avec paroles</option>
+            </select>
+
+            <select
+              value={sortMode}
+              onChange={(e) => setSortMode(e.target.value as SortMode)}
+              aria-label="Trier les morceaux"
+              className="ml-auto rounded-md border border-[#2b253d] bg-[#0d0b12] px-2.5 py-1.5 text-[11px] text-[#ede9f5]"
+            >
+              <option value="recent">Tri : Récent</option>
+              <option value="title">Tri : Titre (A–Z)</option>
+              <option value="artist">Tri : Artiste (A–Z)</option>
+              <option value="mastery">Tri : En travail d’abord</option>
+              <option value="bpm_asc">Tri : BPM croissant</option>
+              <option value="bpm_desc">Tri : BPM décroissant</option>
+            </select>
+
+            {hasActiveFilters && (
               <button
                 type="button"
-                onClick={toggleSelectAllFiltered}
-                className="rounded-lg border border-[#2b253d] bg-[#1e1a2b] px-3 py-2 text-xs text-[#c6bed8] hover:text-white whitespace-nowrap shrink-0"
+                onClick={resetAllFilters}
+                className="text-[11px] font-medium text-[#e3c28d] hover:underline whitespace-nowrap"
               >
-                {selectedFilteredCount === filteredSongs.length
-                  ? 'Tout désélectionner'
-                  : `Tout cocher (${filteredSongs.length})`}
+                Réinitialiser
               </button>
+            )}
+          </div>
+        </div>
+
+        {/* Bulk Action Bar when songs are selected */}
+        {selectedFilteredCount > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[#8a4fd1]/50 bg-[#663399]/15 px-3.5 py-2.5 text-xs">
+            <span className="font-semibold text-white tabular-nums">
+              {selectedFilteredCount} morceau(x) sélectionné(s)
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              {groupMode !== 'trash' && (
+                <>
+                  <select
+                    defaultValue=""
+                    disabled={bulkBusy}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val) void applyBulkMoveFolder(val);
+                      e.currentTarget.value = '';
+                    }}
+                    aria-label="Déplacer la sélection vers un dossier"
+                    className="rounded-md border border-[#3a3154] bg-[#161320] px-2 py-1 text-[11px] text-[#ede9f5]"
+                  >
+                    <option value="">Déplacer vers…</option>
+                    {folders.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </select>
+
+                  <select
+                    defaultValue=""
+                    disabled={bulkBusy}
+                    onChange={(e) => {
+                      const val = e.target.value as SongMastery | '';
+                      if (val) void applyBulkMastery(val);
+                      e.currentTarget.value = '';
+                    }}
+                    aria-label="Changer la progression de la sélection"
+                    className="rounded-md border border-[#3a3154] bg-[#161320] px-2 py-1 text-[11px] text-[#ede9f5]"
+                  >
+                    <option value="">Progression…</option>
+                    {(Object.keys(MASTERY_LABELS) as SongMastery[]).map((m) => (
+                      <option key={m} value={m}>
+                        {MASTERY_LABELS[m]}
+                      </option>
+                    ))}
+                  </select>
+                </>
+              )}
+
               <button
                 type="button"
-                disabled={zipping}
-                onClick={() => void handleBatchZipDownload()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#8a4fd1]/60 bg-[#663399]/20 px-3 py-2 text-xs font-semibold text-[#e3d1f7] hover:bg-[#663399] hover:text-white disabled:opacity-50 whitespace-nowrap shrink-0"
-                title="Télécharger plusieurs partitions d’un coup dans une archive .zip"
+                disabled={bulkBusy}
+                onClick={() => void applyBulkTrashOrRestore()}
+                className="inline-flex items-center gap-1 rounded-md border border-red-400/40 bg-red-500/15 px-2.5 py-1 text-[11px] font-medium text-red-100 hover:bg-red-500/25"
               >
-                {zipping ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                {groupMode === 'trash' ? (
+                  <>
+                    <RotateCcw className="h-3 w-3" />
+                    Restaurer
+                  </>
                 ) : (
-                  <Download className="h-3.5 w-3.5" />
+                  <>
+                    <Trash2 className="h-3 w-3" />
+                    Corbeille
+                  </>
                 )}
-                {selectedFilteredCount > 0
-                  ? `Télécharger la sélection (${selectedFilteredCount}) .zip`
-                  : `Tout télécharger (${filteredSongs.length}) .zip`}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSelectedSongIds(new Set())}
+                className="text-[11px] text-[#c6bed8] hover:text-white"
+              >
+                Annuler
               </button>
             </div>
-          )}
-        </div>
+          </div>
+        )}
 
         {batchReport && (
           <div className="rounded-xl border border-[#663399]/50 bg-[#663399]/10 p-3.5 text-xs">
@@ -668,11 +955,21 @@ export function LibraryBrowserView({
               {groupMode === 'trash' ? 'La corbeille est vide' : 'Aucun morceau dans cette sélection'}
             </p>
             <p className="mt-1 text-xs text-[#8f86a8]">
-              {groupMode === 'trash'
+              {hasActiveFilters
+                ? 'Essaie de réinitialiser les filtres pour afficher toute ta bibliothèque.'
+                : groupMode === 'trash'
                 ? 'Les partitions supprimées peuvent être restaurées depuis cet espace.'
                 : 'Importez un morceau depuis Songsterr (HAR) ou depuis vos fichiers Guitar Pro / MusicXML.'}
             </p>
-            {groupMode !== 'trash' && (
+            {hasActiveFilters ? (
+              <button
+                type="button"
+                onClick={resetAllFilters}
+                className="mt-4 inline-flex items-center gap-2 rounded-lg border border-[#3a3154] bg-[#1e1a2b] px-4 py-2 text-xs font-semibold text-white hover:border-[#8a4fd1]"
+              >
+                Réinitialiser les filtres
+              </button>
+            ) : groupMode !== 'trash' ? (
               <button
                 type="button"
                 onClick={onOpenHarModal}
@@ -681,7 +978,7 @@ export function LibraryBrowserView({
                 <Radio className="h-3.5 w-3.5" />
                 Importer depuis Songsterr
               </button>
-            )}
+            ) : null}
           </div>
         ) : (
           <div className="divide-y divide-[#2b253d] rounded-xl border border-[#2b253d] bg-[#0d0b12]/50">
@@ -689,11 +986,12 @@ export function LibraryBrowserView({
               const isCurrent = activeLibrarySongId === song.id;
               const isChecked = selectedSongIds.has(song.id);
               const folderLabel = folderNameMap.get(song.folderId) ?? 'Non classé';
+              const hasVid = songHasVideo(song);
               return (
                 <div
                   key={song.id}
                   className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 transition-colors ${
-                    isCurrent ? 'bg-[#663399]/10' : 'hover:bg-[#1e1a2b]/50'
+                    isCurrent ? 'bg-[#663399]/15' : 'hover:bg-[#1e1a2b]/50'
                   }`}
                 >
                   <div className="flex min-w-0 flex-1 items-start gap-3">
@@ -716,9 +1014,14 @@ export function LibraryBrowserView({
                       <Star className={`h-4 w-4 ${song.favorite ? 'fill-current' : ''}`} />
                     </button>
 
-                    <div className="min-w-0 flex-1">
+                    <button
+                      type="button"
+                      onClick={() => groupMode !== 'trash' && onPlaySong(song)}
+                      className={`min-w-0 flex-1 text-left ${groupMode === 'trash' ? 'cursor-default' : 'cursor-pointer group'}`}
+                      title={groupMode === 'trash' ? undefined : `Ouvrir ${song.title}`}
+                    >
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate font-['Outfit'] text-sm font-semibold text-white">
+                        <span className="truncate font-['Outfit'] text-sm font-semibold text-white group-hover:text-[#e3d1f7]">
                           {song.title}
                         </span>
                         <span aria-hidden="true" className="text-[#5c5375]">
@@ -745,8 +1048,20 @@ export function LibraryBrowserView({
                         <span>{song.tuningLabel}</span>
                         <span aria-hidden="true">·</span>
                         <span>{song.difficulty}</span>
+                        {hasVid && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-red-300">Vidéo</span>
+                          </>
+                        )}
+                        {song.hasLyrics && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-[#e3c28d]">Paroles</span>
+                          </>
+                        )}
                       </div>
-                    </div>
+                    </button>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">

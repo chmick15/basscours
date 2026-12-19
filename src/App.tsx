@@ -15,10 +15,11 @@ import {
   Timer,
   Upload,
   Volume2,
+  Youtube,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BassTunerStrip, LiveNoteMatchStatus } from './components/BassTunerStrip';
-import { galluMascot, GalluTourModal } from './components/GalluGuide';
+import { GalluAvatar, galluMascot, GalluTip, GalluTourModal } from './components/GalluGuide';
 import { HomeView } from './components/HomeView';
 import { BatchImportReport, LibraryBrowserView } from './components/LibraryBrowserView';
 import {
@@ -29,10 +30,13 @@ import {
 import { SaveToLibraryModal } from './components/SaveToLibraryModal';
 import { SongsterrHarModal } from './components/SongsterrHarModal';
 import { TrackMixerPanel } from './components/TrackMixerPanel';
+import { YouTubeSyncPanel } from './components/YouTubeSyncPanel';
 import {
   ActiveCourseExerciseContext,
-  COURSE_HAR_PACK_PATH,
+  COURSE_HAR_EXCLUDED_SONG_IDS,
+  COURSE_HAR_PACK_PATHS,
   COURSE_HAR_SONGS,
+  CourseHarPackKey,
 } from './features/pedagogy/courseModel';
 import {
   addMeasuredPracticeTime,
@@ -87,7 +91,12 @@ import {
 } from './lib/libraryStore';
 import { exportScoreToPdf } from './lib/pdfExporter';
 import { formatTuningLabel, parseSongsterrHar } from './lib/songsterrHarParser';
-import { songsterrJsonToMusicXml } from './lib/songsterrJson';
+import {
+  parseBarRange,
+  sliceSongsterrJsonToBars,
+  songsterrJsonToMusicXml,
+  SongYoutubeVideo,
+} from './lib/songsterrJson';
 
 interface PendingSaveDraft {
   title: string;
@@ -143,7 +152,9 @@ export default function App() {
   const [tourOpen, setTourOpen] = useState(false);
   const [openingHarSongId, setOpeningHarSongId] = useState<number | null>(null);
   const [importingCoursePack, setImportingCoursePack] = useState(false);
-  const courseHarCacheRef = useRef<ReturnType<typeof parseSongsterrHar> | null>(null);
+  const courseHarCacheRef = useRef<
+    Partial<Record<CourseHarPackKey, ReturnType<typeof parseSongsterrHar>>>
+  >({});
   const [folders, setFolders] = useState<LibraryFolder[]>([]);
   const [librarySongs, setLibrarySongs] = useState<LibrarySong[]>([]);
   const [activeLibrarySongId, setActiveLibrarySongId] = useState<string | null>(null);
@@ -159,6 +170,15 @@ export default function App() {
   const [showFretboard, setShowFretboard] = useState(true);
   const [showMixer, setShowMixer] = useState(false);
   const [showTuner, setShowTuner] = useState(false);
+  const [showYoutube, setShowYoutube] = useState(false);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine
+  );
+  const [youtubeVideos, setYoutubeVideos] = useState<SongYoutubeVideo[]>([]);
+  const [selectedYoutubeVideoId, setSelectedYoutubeVideoId] = useState<string>('');
+  const [youtubeOffsetSec, setYoutubeOffsetSec] = useState<number>(0);
+  const [synthMutedForYoutube, setSynthMutedForYoutube] = useState(false);
+  const [loadingSongLabel, setLoadingSongLabel] = useState<string | null>(null);
   const [liveMatchStatus, setLiveMatchStatus] = useState<LiveNoteMatchStatus>('idle');
 
   const [playerReady, setPlayerReady] = useState(false);
@@ -341,6 +361,38 @@ export default function App() {
     librarySongsRef.current = librarySongs;
   }, [librarySongs]);
 
+  useEffect(() => {
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  const extractYoutubeVideosFromSong = useCallback((song: LibrarySong): SongYoutubeVideo[] => {
+    if (Array.isArray(song.youtubeVideos) && song.youtubeVideos.length > 0) {
+      return song.youtubeVideos;
+    }
+    if (song.songsterrJsonPayload) {
+      try {
+        const parsed = JSON.parse(song.songsterrJsonPayload) as {
+          song?: { videos?: SongYoutubeVideo[] };
+        };
+        if (Array.isArray(parsed?.song?.videos) && parsed.song.videos.length > 0) {
+          return parsed.song.videos.filter(
+            (v): v is SongYoutubeVideo => Boolean(v && typeof v.videoId === 'string')
+          );
+        }
+      } catch {
+        // Ignore malformed optional JSON
+      }
+    }
+    return [];
+  }, []);
+
   const loadAdaptedScore = useCallback(
     (rawScore: alphaTab.model.Score, sourceHint?: string): alphaTab.model.Score | null => {
       const api = apiRef.current;
@@ -454,16 +506,91 @@ export default function App() {
   );
 
   const handleOpenCourseExercise = useCallback(
-    (ctx: ActiveCourseExerciseContext, initialBpm?: number) => {
+    async (ctx: ActiveCourseExerciseContext, initialBpm?: number) => {
       const api = apiRef.current;
       if (!api) return;
       try {
-        const importer = new alphaTab.importer.AlphaTexImporter();
-        importer.initFromString(ctx.alphaTex, api.settings);
-        const parsedScore = importer.readScore();
+        let parsedScore: alphaTab.model.Score | null = null;
+        let isMultiTrack = false;
+
+        // Upgrade steps 2–4 to a real multi-track band slice (Bass + Drums + Guitar + Keys + Vocals!)
+        // so the learner can gradually turn instruments ON and recognize the real song.
+        const range = parseBarRange(ctx.barRange);
+        if (
+          ctx.sourceSongId &&
+          range &&
+          ctx.stageRole &&
+          ctx.stageRole !== 'base' &&
+          ctx.stageRole !== 'play_along'
+        ) {
+          const meta = COURSE_HAR_SONGS[ctx.sourceSongId];
+          if (meta?.pack) {
+            try {
+              setLoadingSongLabel(`${ctx.exerciseName}`);
+              let packCands = courseHarCacheRef.current[meta.pack];
+              if (!packCands) {
+                const res = await fetch(`${import.meta.env.BASE_URL}${COURSE_HAR_PACK_PATHS[meta.pack]}`);
+                if (res.ok) {
+                  const text = await res.text();
+                  packCands = parseSongsterrHar(
+                    text,
+                    meta.pack === 'pack1' ? 'musique_cours.har' : 'cours_full.har'
+                  ).filter(
+                    (c) => c.songId === undefined || !COURSE_HAR_EXCLUDED_SONG_IDS.has(c.songId)
+                  );
+                  courseHarCacheRef.current[meta.pack] = packCands;
+                }
+              }
+              const cand = packCands?.find((c) => c.songId === ctx.sourceSongId);
+              if (cand?.songJson) {
+                const sliced = sliceSongsterrJsonToBars(
+                  cand.songJson,
+                  range.startBar,
+                  range.endBar,
+                  6
+                );
+                if (sliced) {
+                  const xml = songsterrJsonToMusicXml(sliced);
+                  const xmlBytes = new TextEncoder().encode(xml);
+                  parsedScore = alphaTab.importer.ScoreLoader.loadScoreFromBytes(
+                    xmlBytes,
+                    api.settings
+                  );
+                  isMultiTrack = (parsedScore?.tracks.length ?? 0) > 1;
+                }
+              }
+            } catch {
+              // Fall back seamlessly to verified alphaTex excerpt below
+              parsedScore = null;
+            } finally {
+              setLoadingSongLabel(null);
+            }
+          }
+        }
+
+        if (!parsedScore) {
+          const importer = new alphaTab.importer.AlphaTexImporter();
+          importer.initFromString(ctx.alphaTex, api.settings);
+          parsedScore = importer.readScore();
+        }
+
         practiceModeRef.current = 'bass';
         const adapted = loadAdaptedScore(parsedScore, `${ctx.sessionId} — ${ctx.exerciseName}`);
         if (!adapted) return;
+
+        // Auto-loop short exercise excerpts so the player can repeat smoothly
+        setIsLooping(true);
+        api.isLooping = true;
+
+        // When multi-track slice is loaded, keep ALL tracks audible in the background (bass slightly forward)
+        // or let the user mute/solo any track right from the mixer!
+        if (isMultiTrack) {
+          setNotice(
+            `Extrait multi-pistes chargé (${adapted.tracks.length} instruments) · Boucle active · Cliquez sur « Instruments » pour doser batterie, guitare et chant.`
+          );
+        } else {
+          setNotice('Boucle active sur cet extrait · Utilisez les paliers BPM pour progresser en douceur.');
+        }
 
         const chosenBpm = initialBpm ?? ctx.activeBpm;
         if (typeof chosenBpm === 'number' && Number.isFinite(chosenBpm)) {
@@ -473,12 +600,16 @@ export default function App() {
           api.playbackSpeed = clamped / Math.max(1, baseTempoBpmRef.current);
         }
 
+        // Auto-enable 1-bar countdown for every lesson exercise so the player starts ready
+        setCountInOn(true);
+        preloadMetronomeAudio();
+        api.countInVolume = 0;
+
         setActiveLibrarySongId(null);
         setPendingDraft(null);
         setActiveExercise(ctx);
         // Stay right inside Parcours! Integrated 2-column exercise player opens in place.
         setActiveView('parcours');
-        setNotice('');
         setError('');
         // Queue a guaranteed visible render once the flex/grid container widens > 0px
         needsVisibleRerenderRef.current = true;
@@ -489,6 +620,7 @@ export default function App() {
           };
         }
       } catch (err) {
+        setLoadingSongLabel(null);
         setError(
           err instanceof Error
             ? `Impossible de charger cet exercice : ${err.message}`
@@ -516,6 +648,7 @@ export default function App() {
         source?: SongSourceType;
         librarySongId?: string | null;
         songsterrSongId?: number;
+        fileFormat?: SongContentFormat;
       }
     ) => {
       const api = apiRef.current;
@@ -525,13 +658,29 @@ export default function App() {
 
       try {
         const lower = fileName.toLowerCase();
+        const explicitFmt = options?.fileFormat;
         let parsedScore: alphaTab.model.Score;
-        let fileFormat: SongContentFormat = 'binary-base64';
+        let fileFormat: SongContentFormat = explicitFmt ?? 'binary-base64';
         let payload = '';
         let songsterrJsonPayload: string | undefined;
         let detectedSongsterrId = options?.songsterrSongId;
 
-        if (lower.endsWith('.har') || lower.endsWith('.txt')) {
+        if (explicitFmt === 'musicxml') {
+          parsedScore = alphaTab.importer.ScoreLoader.loadScoreFromBytes(bytes, api.settings);
+          fileFormat = 'musicxml';
+          payload = new TextDecoder().decode(bytes);
+        } else if (explicitFmt === 'alphatex') {
+          const tex = new TextDecoder().decode(bytes);
+          const importer = new alphaTab.importer.AlphaTexImporter();
+          importer.initFromString(tex, api.settings);
+          parsedScore = importer.readScore();
+          fileFormat = 'alphatex';
+          payload = tex;
+        } else if (explicitFmt === 'binary-base64') {
+          parsedScore = alphaTab.importer.ScoreLoader.loadScoreFromBytes(bytes, api.settings);
+          fileFormat = 'binary-base64';
+          payload = uint8ToBase64(bytes);
+        } else if (lower.endsWith('.har') || lower.endsWith('.txt')) {
           const rawText = new TextDecoder().decode(bytes);
           const candidates = parseSongsterrHar(rawText, fileName);
           const first = candidates[0];
@@ -642,6 +791,38 @@ export default function App() {
       if (!api) return;
       setError('');
       setNotice('');
+      cancelActiveCountIn();
+      try {
+        api.stop();
+      } catch {
+        // Ignore if nothing playing
+      }
+      setIsPlaying(false);
+      // Immediately reflect selected song & switch view so the previous song (e.g. Creep) never flashes!
+      setActiveLibrarySongId(song.id);
+      setScoreTitle(song.title);
+      setScoreSubtitle(`${song.artist} · Chargement de la partition…`);
+      setLoadingSongLabel(`${song.title} — ${song.artist}`);
+      setActiveExercise(null);
+      setPendingDraft(null);
+
+      // Load YouTube videos immediately from song metadata or Songsterr JSON payload
+      const videos = extractYoutubeVideosFromSong(song);
+      setYoutubeVideos(videos);
+      const initialVideoId = song.selectedYoutubeVideoId && videos.some((v) => v.videoId === song.selectedYoutubeVideoId)
+        ? song.selectedYoutubeVideoId
+        : videos[0]?.videoId ?? '';
+      setSelectedYoutubeVideoId(initialVideoId);
+      setYoutubeOffsetSec(0);
+      setSynthMutedForYoutube(false);
+      if (apiRef.current) {
+        apiRef.current.masterVolume = masterVolume;
+      }
+      if (videos.length > 0 && isOnline) {
+        setShowYoutube(true);
+      }
+
+      setActiveView('practice');
 
       try {
         let bytes: Uint8Array;
@@ -654,21 +835,25 @@ export default function App() {
             fileName = `${song.fileName}.atx`;
           }
         }
+        // Wait 1 frame so practice container is visible (>120px) and alphaTab renders directly into it
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
         await loadScoreFromBytes(fileName, bytes, song.title, {
           source: song.source,
           librarySongId: song.id,
           songsterrSongId: song.songsterrSongId,
+          fileFormat: song.fileFormat,
         });
-        setActiveView('practice');
 
         const updated: LibrarySong = { ...song, lastPlayedAt: Date.now() };
         await saveLibrarySong(updated);
         setLibrarySongs((prev) => prev.map((item) => (item.id === song.id ? updated : item)));
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause));
+      } finally {
+        setLoadingSongLabel(null);
       }
     },
-    [loadScoreFromBytes]
+    [cancelActiveCountIn, extractYoutubeVideosFromSong, isOnline, loadScoreFromBytes, masterVolume]
   );
 
   // Boot alphaTab with SoundFont3 (sonivox.sf3) + IndexedDB library
@@ -952,10 +1137,23 @@ export default function App() {
         setFolders(loadedFolders);
         setLibrarySongs(loadedSongs);
 
+        const activeInitialPool = loadedSongs.filter((s) => !s.deletedAt);
+        const mostRecentPlayed = [...activeInitialPool]
+          .filter((s) => typeof s.lastPlayedAt === 'number')
+          .sort((a, b) => (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0))[0];
         const initialSong =
-          loadedSongs.find((s) => !s.deletedAt && s.id === 'builtin-creep-radiohead') ??
-          loadedSongs.find((s) => !s.deletedAt);
+          mostRecentPlayed ??
+          activeInitialPool.find((s) => s.id === 'builtin-creep-radiohead') ??
+          activeInitialPool[0];
         if (initialSong) {
+          const videos = extractYoutubeVideosFromSong(initialSong);
+          setYoutubeVideos(videos);
+          setSelectedYoutubeVideoId(
+            initialSong.selectedYoutubeVideoId &&
+              videos.some((v) => v.videoId === initialSong.selectedYoutubeVideoId)
+              ? initialSong.selectedYoutubeVideoId
+              : videos[0]?.videoId ?? ''
+          );
           const bytes =
             initialSong.fileFormat === 'binary-base64'
               ? base64ToUint8(initialSong.payload)
@@ -964,6 +1162,7 @@ export default function App() {
             source: initialSong.source,
             librarySongId: initialSong.id,
             songsterrSongId: initialSong.songsterrSongId,
+            fileFormat: initialSong.fileFormat,
           });
         }
       } catch (err) {
@@ -1637,16 +1836,41 @@ export default function App() {
     return saved;
   }
 
-  async function loadCourseHarCandidates() {
-    if (courseHarCacheRef.current) return courseHarCacheRef.current;
-    const res = await fetch(`${import.meta.env.BASE_URL}${COURSE_HAR_PACK_PATH}`);
+  async function loadCourseHarPack(pack: CourseHarPackKey) {
+    const cached = courseHarCacheRef.current[pack];
+    if (cached) return cached;
+    const res = await fetch(`${import.meta.env.BASE_URL}${COURSE_HAR_PACK_PATHS[pack]}`);
     if (!res.ok) {
       throw new Error(`Impossible de charger le pack HAR du cours (${res.status}).`);
     }
     const text = await res.text();
-    const parsed = parseSongsterrHar(text, 'musique_cours.har');
-    courseHarCacheRef.current = parsed;
+    const parsed = parseSongsterrHar(
+      text,
+      pack === 'pack1' ? 'musique_cours.har' : 'cours_full.har'
+    ).filter(
+      (c) => c.songId === undefined || !COURSE_HAR_EXCLUDED_SONG_IDS.has(c.songId)
+    );
+    courseHarCacheRef.current[pack] = parsed;
     return parsed;
+  }
+
+  async function loadAllCourseHarCandidates() {
+    const [p1, p2] = await Promise.all([
+      loadCourseHarPack('pack1'),
+      loadCourseHarPack('pack2'),
+    ]);
+    const seen = new Set<number>();
+    const merged: ReturnType<typeof parseSongsterrHar> = [];
+    for (const c of [...p1, ...p2]) {
+      if (c.songId !== undefined) {
+        if (COURSE_HAR_EXCLUDED_SONG_IDS.has(c.songId) || seen.has(c.songId)) {
+          continue;
+        }
+        seen.add(c.songId);
+      }
+      merged.push(c);
+    }
+    return merged;
   }
 
   async function handleImportCourseHarPack() {
@@ -1654,7 +1878,7 @@ export default function App() {
     setImportingCoursePack(true);
     setError('');
     try {
-      const candidates = await loadCourseHarCandidates();
+      const candidates = await loadAllCourseHarCandidates();
       let imported = 0;
       const duplicates: string[] = [];
       for (const cand of candidates) {
@@ -1669,7 +1893,9 @@ export default function App() {
           continue;
         }
         const meta = cand.songId !== undefined ? COURSE_HAR_SONGS[cand.songId] : undefined;
-        const slug = `${cand.title}-${cand.artist}`.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+        const slug = `${meta?.title ?? cand.title}-${meta?.artist ?? cand.artist}`
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-');
         await handleSaveSongToLibrary({
           title: meta?.title ?? cand.title,
           artist: meta?.artist ?? cand.artist,
@@ -1687,13 +1913,17 @@ export default function App() {
           fileFormat: 'musicxml',
           fileName: `${slug}.musicxml`,
           songsterrSongId: cand.songId,
+          tags: cand.tags,
+          hasLyrics: cand.hasLyrics,
+          youtubeVideos: cand.youtubeVideos,
+          selectedYoutubeVideoId: cand.youtubeVideos[0]?.videoId,
           payload: cand.musicXml,
           songsterrJsonPayload: JSON.stringify(cand.songJson, null, 2),
         });
         imported++;
       }
       setBatchReport({
-        sourceLabel: 'Pack 10 morceaux du cours',
+        sourceLabel: 'Pack 31 morceaux du cours',
         imported,
         duplicates,
         failed: [],
@@ -1701,7 +1931,7 @@ export default function App() {
       setNotice(
         imported > 0
           ? `${imported} morceau(x) du cours ajouté(s) à votre bibliothèque.`
-          : 'Les 10 morceaux du cours sont déjà présents dans votre bibliothèque.'
+          : 'Les 31 morceaux du cours sont déjà présents dans votre bibliothèque.'
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -1722,13 +1952,17 @@ export default function App() {
         return;
       }
 
-      const candidates = await loadCourseHarCandidates();
+      const meta = COURSE_HAR_SONGS[songId];
+      const candidates = meta?.pack
+        ? await loadCourseHarPack(meta.pack)
+        : await loadAllCourseHarCandidates();
       const cand = candidates.find((c) => c.songId === songId);
       if (!cand) {
-        throw new Error(`Morceau #${songId} introuvable dans le pack HAR du cours.`);
+        throw new Error(`Morceau #${songId} introuvable dans les packs HAR du cours.`);
       }
-      const meta = COURSE_HAR_SONGS[songId];
-      const slug = `${cand.title}-${cand.artist}`.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      const slug = `${meta?.title ?? cand.title}-${meta?.artist ?? cand.artist}`
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-');
       const saved = await handleSaveSongToLibrary({
         title: meta?.title ?? cand.title,
         artist: meta?.artist ?? cand.artist,
@@ -1746,6 +1980,10 @@ export default function App() {
         fileFormat: 'musicxml',
         fileName: `${slug}.musicxml`,
         songsterrSongId: cand.songId,
+        tags: cand.tags,
+        hasLyrics: cand.hasLyrics,
+        youtubeVideos: cand.youtubeVideos,
+        selectedYoutubeVideoId: cand.youtubeVideos[0]?.videoId,
         payload: cand.musicXml,
         songsterrJsonPayload: JSON.stringify(cand.songJson, null, 2),
       });
@@ -2044,7 +2282,7 @@ export default function App() {
               activeBpm={targetBpm}
               onChangeBpm={handleTargetBpmChange}
               onSelectExercise={(ctx, _playlist, initialBpm) =>
-                handleOpenCourseExercise(ctx, initialBpm)
+                void handleOpenCourseExercise(ctx, initialBpm)
               }
               onExitExercise={handleExitCourseExercise}
               onOpenCourseHarSong={(songId) => void handleOpenCourseHarSong(songId)}
@@ -2120,6 +2358,21 @@ export default function App() {
                         </button>
                       ))}
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowYoutube((v) => !v)}
+                      aria-expanded={showYoutube}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                        showYoutube
+                          ? 'border-red-500/70 bg-red-600/90 text-white'
+                          : 'border-[#2b253d] bg-[#161320] text-[#ede9f5] hover:bg-[#1e1a2b]'
+                      }`}
+                      title="Ouvrir le lecteur vidéo YouTube synchronisé avec la partition"
+                    >
+                      <Youtube className="h-3.5 w-3.5 text-red-400" />
+                      Vidéo{youtubeVideos.length > 0 ? ` (${youtubeVideos.length})` : ''}
+                    </button>
 
                     <button
                       type="button"
@@ -2207,13 +2460,90 @@ export default function App() {
                   onClose={() => setShowTuner(false)}
                   onLiveMatchChange={handleLiveMatchChange}
                 />
+
+                <YouTubeSyncPanel
+                  open={showYoutube}
+                  isOnline={isOnline}
+                  songTitle={scoreTitle}
+                  songArtist={scoreSubtitle.split(' · ')[0] || ''}
+                  videos={youtubeVideos}
+                  selectedVideoId={selectedYoutubeVideoId}
+                  offsetSec={youtubeOffsetSec}
+                  tabCurrentMs={snapshot.currentMs}
+                  isTabPlaying={isPlaying}
+                  playbackSpeed={targetBpm / Math.max(1, baseTempoBpm)}
+                  synthMutedForYoutube={synthMutedForYoutube}
+                  onSelectVideo={(videoId) => {
+                    setSelectedYoutubeVideoId(videoId);
+                    if (activeLibrarySongId) {
+                      const target = librarySongsRef.current.find((s) => s.id === activeLibrarySongId);
+                      if (target) {
+                        const updated: LibrarySong = { ...target, selectedYoutubeVideoId: videoId };
+                        void saveLibrarySong(updated);
+                        setLibrarySongs((prev) =>
+                          prev.map((item) => (item.id === target.id ? updated : item))
+                        );
+                      }
+                    }
+                  }}
+                  onAddCustomVideo={(video) => {
+                    setYoutubeVideos((prev) =>
+                      prev.some((v) => v.videoId === video.videoId) ? prev : [...prev, video]
+                    );
+                    setSelectedYoutubeVideoId(video.videoId);
+                    if (activeLibrarySongId) {
+                      const target = librarySongsRef.current.find((s) => s.id === activeLibrarySongId);
+                      if (target) {
+                        const currentVids = extractYoutubeVideosFromSong(target);
+                        const nextVids = currentVids.some((v) => v.videoId === video.videoId)
+                          ? currentVids
+                          : [...currentVids, video];
+                        const updated: LibrarySong = {
+                          ...target,
+                          youtubeVideos: nextVids,
+                          selectedYoutubeVideoId: video.videoId,
+                        };
+                        void saveLibrarySong(updated);
+                        setLibrarySongs((prev) =>
+                          prev.map((item) => (item.id === target.id ? updated : item))
+                        );
+                      }
+                    }
+                  }}
+                  onOffsetChange={setYoutubeOffsetSec}
+                  onToggleMuteSynth={() => {
+                    const nextMuted = !synthMutedForYoutube;
+                    setSynthMutedForYoutube(nextMuted);
+                    if (apiRef.current) {
+                      apiRef.current.masterVolume = nextMuted ? 0 : masterVolume;
+                    }
+                  }}
+                  onClose={() => setShowYoutube(false)}
+                />
+
+                <GalluTip
+                  compact
+                  pose={isPlaying ? 'play' : 'coach'}
+                  title={
+                    isPlaying
+                      ? `Gallu joue « ${scoreTitle} » avec toi`
+                      : 'Gallu · Prêt pour ce morceau ?'
+                  }
+                  message={
+                    youtubeVideos.length > 0 && !showYoutube
+                      ? `Ce morceau a ${youtubeVideos.length} vidéo(s) YouTube dispo : clique sur « Vidéo » pour jouer synchronisé avec l’original !`
+                      : isPlaying
+                      ? 'Garde les épaules relâchées et écoute la grosse caisse : la régularité vaut toujours mieux que la vitesse.'
+                      : 'Active le décompte ou ralentis à 75 % sur le passage dur, puis remonte par paliers de 5 BPM.'
+                  }
+                />
               </>
             )}
 
             {/* Score canvas container (always in this exact DOM node — zero alphaTab detaches!) */}
             <section
               className={
-                activeView === 'practice' && showMixer
+                showScoreSurface && showMixer
                   ? 'grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start'
                   : 'block'
               }
@@ -2266,17 +2596,34 @@ export default function App() {
                         </button>
                         <button
                           type="button"
-                          onClick={hasRange ? handleToggleLoop : handleLoopCurrentBar}
+                          onClick={handleToggleLoop}
                           aria-pressed={isLooping}
                           className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
                             isLooping
                               ? 'border-[#8a4fd1] bg-[#663399]/30 text-[#e3d1f7]'
                               : 'border-[#2b253d] bg-[#0d0b12]/70 text-[#a39bb8] hover:text-white'
                           }`}
+                          title="Répéter ces mesures en boucle pour s’entraîner"
                         >
                           <Repeat className="h-3 w-3" />
                           Boucle
                         </button>
+                        {tracks.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowMixer((v) => !v)}
+                            aria-pressed={showMixer}
+                            className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                              showMixer
+                                ? 'border-[#e3c28d]/70 bg-[#e3c28d]/20 text-[#f3dec0]'
+                                : 'border-[#2b253d] bg-[#0d0b12]/70 text-[#e3c28d] hover:text-white'
+                            }`}
+                            title="Activer ou couper les autres instruments (batterie, guitare, claviers, chant)"
+                          >
+                            <SlidersHorizontal className="h-3 w-3" />
+                            Instruments ({tracks.length})
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setShowTuner((v) => !v)}
@@ -2336,10 +2683,55 @@ export default function App() {
                   }`}
                 >
                   <div ref={alphaTabHostRef} className="at-wrap" />
+                  {loadingSongLabel && (
+                    <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-[#161320]/90 backdrop-blur-[2px]">
+                      <GalluAvatar size="lg" pose="play" />
+                      <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                        <Loader2 className="h-4 w-4 animate-spin text-[#c9a7eb]" />
+                        Chargement de {loadingSongLabel}…
+                      </div>
+                    </div>
+                  )}
+                  {countingIn && (
+                    <div
+                      className="pointer-events-auto absolute inset-0 z-20 flex items-center justify-center bg-[#120e1c]/70 backdrop-blur-[2px]"
+                      role="status"
+                      aria-live="polite"
+                    >
+                      <div className="flex flex-col items-center gap-3 rounded-2xl border border-[#4a3f66] bg-[#161320]/95 px-8 py-6 text-center shadow-2xl">
+                        <GalluAvatar size="lg" pose="play" />
+                        <div className="text-xs font-medium text-[#c9a7eb]">
+                          Décompte · {targetBpm} BPM
+                        </div>
+                        <div className="font-['Outfit'] text-6xl font-bold leading-none text-white tabular-nums">
+                          {Math.max(1, Math.min(snapshot.beatsPerBar || 4, snapshot.beatInBar + 1))}
+                        </div>
+                        <div className="flex items-center gap-2 pt-1">
+                          {Array.from({ length: Math.max(1, snapshot.beatsPerBar || 4) }).map(
+                            (_, bi) => (
+                              <span
+                                key={bi}
+                                className={`h-2.5 w-8 rounded-full transition-colors ${
+                                  bi <= snapshot.beatInBar ? 'bg-[#8a4fd1]' : 'bg-[#2b253d]'
+                                }`}
+                              />
+                            )
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={cancelActiveCountIn}
+                          className="mt-1 rounded-lg border border-[#3a3154] px-3 py-1 text-[11px] font-medium text-[#cfc8df] hover:bg-[#1e1a2b] hover:text-white"
+                        >
+                          Annuler
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {activeView === 'practice' && showMixer && (
+              {showScoreSurface && showMixer && (
                 <TrackMixerPanel
                   tracks={tracks}
                   configs={configs}
@@ -2588,6 +2980,7 @@ export default function App() {
           lastSavedSongIdRef.current = saved.id;
           setActiveLibrarySongId(saved.id);
           setPendingDraft(null);
+          return saved;
         }}
         onPlayConverted={async ({ title, musicXml, fileName }) => {
           const bytes = new TextEncoder().encode(musicXml);

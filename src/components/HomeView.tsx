@@ -39,13 +39,13 @@ export function HomeView({
           <div className="flex flex-col justify-between p-8 sm:p-10 lg:p-12">
             <div>
               <div className="flex items-center gap-4">
-                <GalluAvatar size="xl" />
+                <GalluAvatar size="xl" pose="play" />
                 <div>
                   <span className="font-['Outfit'] text-3xl font-bold tracking-tight text-white">
                     Bass Cours
                   </span>
                   <p className="mt-0.5 text-sm text-[#e3c28d]">
-                    Guidé par Gallu · coq asturien
+                    Avec Gallu · parcours basse guidé
                   </p>
                 </div>
               </div>
@@ -57,7 +57,7 @@ export function HomeView({
               <p className="mt-4 max-w-xl text-sm leading-relaxed text-[#c9c2d8]">
                 Un parcours structuré sur 6 mois avec exercices interactifs à paliers BPM,
                 les morceaux du cours prêts à importer et un lecteur complet regroupant
-                accordeur micro, métronome, boucle et mixeur.
+                accordeur micro, métronome avec décompte, vidéo synchronisée et mixeur.
               </p>
             </div>
 
@@ -159,7 +159,7 @@ export function HomeView({
           </h2>
           <p className="mt-1.5 text-xs leading-relaxed text-[#a39bb8]">
             Classez vos morceaux par dossiers, styles ou favoris. Importez le
-            pack HAR des 10 chansons du cours ou vos fichiers Guitar Pro.
+            pack HAR des 31 chansons du cours ou vos fichiers Guitar Pro.
           </p>
         </button>
 

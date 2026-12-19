@@ -390,10 +390,10 @@ export function suggestFaithfulProgram(track: alphaTab.model.Track, role: Instru
   }
 
   if (role === 'guitar') {
+    if (/nylon|classic|tc132/i.test(name) || current === 24) return 24;
     if (/distort|lead|solo|heavy|metal/.test(name)) return current >= 24 && current <= 31 ? current : 30;
     if (/overdrive|crunch/.test(name)) return 29;
     if (/clean|rickenbacker|chorus/.test(name)) return current >= 24 && current <= 31 ? current : 27;
-    if (/nylon|classic/.test(name)) return 24;
     if (/acoustic|steel/.test(name)) return 25;
     if (current >= 24 && current <= 31) return current;
     return 27;
@@ -510,6 +510,14 @@ export function populateStringFrets(staff: alphaTab.model.Staff, tuningsTopToBot
   }
 }
 
+function isHighOctaveGuitarCompanion(track: alphaTab.model.Track): boolean {
+  const tuning = track.staves[0]?.tuning;
+  if (!tuning || tuning.length < 6) return false;
+  // Standard 6-string top-to-bottom is [64, 59, 55, 50, 45, 40].
+  // Nashville / 12-string octave course tunes G3->G4 (67) and D3->D4 (62).
+  return tuning[2] >= 65 && tuning[3] >= 60;
+}
+
 export function buildInitialAdaptations(score: alphaTab.model.Score): Record<number, TrackAdaptationConfig> {
   const configs: Record<number, TrackAdaptationConfig> = {};
   score.tracks.forEach((track) => {
@@ -518,13 +526,19 @@ export function buildInitialAdaptations(score: alphaTab.model.Score): Record<num
     const program = suggestFaithfulProgram(track, role);
     const isStringedRole = role === 'bass' || role === 'guitar' || (staff?.isStringed && !staff?.isPercussion);
 
-    // Studio mix balance so Electric Bass stays crisp and legible above guitars and guide vocals
+    // Studio mix balance: keep Bass punchy, main Acoustic Guitars warm, and 12-string octave courses subtle
     let defaultVolume = Math.min(1, Math.max(0, (track.playbackInfo.volume || 15) / 16));
-    if (role === 'bass') defaultVolume = 1.0;
-    else if (role === 'drums') defaultVolume = 0.88;
-    else if (role === 'guitar') defaultVolume = 0.72;
-    else if (role === 'vocals') defaultVolume = 0.55;
-    else if (role === 'piano_lh' || role === 'piano_rh') defaultVolume = 0.72;
+    if (role === 'bass') defaultVolume = 0.96;
+    else if (role === 'drums') defaultVolume = 0.85;
+    else if (role === 'guitar') {
+      if (isHighOctaveGuitarCompanion(track)) {
+        defaultVolume = 0.56;
+      } else {
+        defaultVolume = program === 24 || program === 25 ? 0.88 : 0.76;
+      }
+    }
+    else if (role === 'vocals') defaultVolume = 0.52;
+    else if (role === 'piano_lh' || role === 'piano_rh') defaultVolume = 0.74;
 
     configs[track.index] = {
       role,
@@ -569,17 +583,20 @@ export function applyAdaptationsToScore(
     track.playbackInfo.isMute = cfg.muted;
     track.playbackInfo.isSolo = cfg.solo;
 
-    // Ensure embedded MIDI program-change automations reflect user's chosen instrument
-    if (!isPercussion) {
-      for (const staff of track.staves) {
-        for (const bar of staff.bars) {
-          for (const voice of bar.voices) {
-            for (const beat of voice.beats) {
+    // Ensure embedded MIDI program-change automations reflect chosen instrument & strums roll naturally
+    for (const staff of track.staves) {
+      for (const bar of staff.bars) {
+        for (const voice of bar.voices) {
+          for (const beat of voice.beats) {
+            if (!isPercussion) {
               for (const auto of beat.automations) {
                 if (auto.type === AutomationType.Instrument) {
                   auto.value = cfg.program;
                 }
               }
+            }
+            if (beat.brushType !== alphaTab.model.BrushType.None && beat.brushDuration === 0) {
+              beat.brushDuration = 55;
             }
           }
         }
